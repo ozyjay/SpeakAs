@@ -1,0 +1,24 @@
+{
+    "configurations": [
+        {
+            "type": "swift",
+            "request": "launch",
+            "args": [],
+            "cwd": "${workspaceFolder:SpeakAs}",
+            "name": "Debug SpeakAs",
+            "target": "SpeakAs",
+            "configuration": "debug",
+            "preLaunchTask": "swift: Build Debug SpeakAs"
+        },
+        {
+            "type": "swift",
+            "request": "launch",
+            "args": [],
+            "cwd": "${workspaceFolder:SpeakAs}",
+            "name": "Release SpeakAs",
+            "target": "SpeakAs",
+            "configuration": "release",
+            "preLaunchTask": "swift: Build Release SpeakAs"
+        }
+    ]
+}
