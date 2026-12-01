@@ -5,12 +5,6 @@ import Speech
 import FoundationModels
 import ApplicationServices
 
-@Generable
-struct Revision {
-    @Guide(description: "The complete revised document, in the requested format, with no commentary or code fences.")
-    var document: String
-}
-
 // Only edit a pinned, plain-text accessibility element whose complete value still
 // matches our expected snapshot. Fail closed on external edits or focus changes.
 @MainActor
@@ -67,7 +61,7 @@ final class ManagedTarget {
 final class Capture: ObservableObject {
     @Published var format: CaptureFormat = .bullets
     @Published var custom = ""
-    @Published var output = ""
+    @Published private(set) var output = ""
     @Published var transcript = ""
     @Published var status = "Ready"
     @Published var listening = false
@@ -85,7 +79,8 @@ final class Capture: ObservableObject {
     private var generation = UUID()
     private var recognitionID = UUID()
     private var history = RevisionHistory()
-    private var activeInstruction = ""
+    private var revision = RevisionSnapshot()
+    private var activePresentation: RevisionPresentation?
     private var globalMonitor: Any?
     private var localMonitor: Any?
     private var starting = false
@@ -110,14 +105,14 @@ final class Capture: ObservableObject {
         starting = true; defer { starting = false }
         guard case .available = SystemLanguageModel.default.availability else { status = "Enable Apple Intelligence and wait for its model to become available."; return }
         guard let recognizer, recognizer.supportsOnDeviceRecognition, recognizer.isAvailable else { status = "On-device speech recognition unavailable for this locale."; return }
-        guard let instruction = format.resolvedInstruction(custom: custom) else {
+        guard let presentation = RevisionPresentation(format: format, custom: custom) else {
             status = "Enter custom format instructions."
             return
         }
         target = liveInsertion ? ManagedTarget() : nil
         let speech = await withCheckedContinuation { continuation in SFSpeechRecognizer.requestAuthorization { continuation.resume(returning: $0) } }
         guard speech == .authorized, await AVCaptureDevice.requestAccess(for: .audio) else { status = "Microphone or speech permission denied."; return }
-        activeInstruction = instruction
+        activePresentation = presentation
         listening = true
         beginSegment()
     }
@@ -168,14 +163,14 @@ final class Capture: ObservableObject {
     }
     func stop() { guard listening else { return }; finishSegment(restart: false); status = processing ? "Finishing…" : "Ready" }
     func submitTyped() {
-        guard !listening else { return }
-        guard let instruction = format.resolvedInstruction(custom: custom) else {
+        guard !starting, !listening else { return }
+        guard let presentation = RevisionPresentation(format: format, custom: custom) else {
             status = "Enter custom format instructions."
             return
         }
         let phrase = typed.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !phrase.isEmpty else { return }
-        activeInstruction = instruction
+        activePresentation = presentation
         typed = ""
         enqueue(phrase)
     }
@@ -184,23 +179,22 @@ final class Capture: ObservableObject {
         startWorkerIfNeeded()
     }
     private func startWorkerIfNeeded() {
-        guard worker == nil, !queue.isEmpty else { return }
+        guard worker == nil, !queue.isEmpty, let presentation = activePresentation else { return }
         let id = generation; processing = true
         worker = Task { [weak self] in
             guard let self else { return }
             while !Task.isCancelled, self.generation == id, let phrase = self.queue.popFirst() {
-                let old = self.output
+                let previous = self.revision
                 do {
-                    guard case .available = SystemLanguageModel.default.availability else { throw NSError(domain: "SpeakAs", code: 1, userInfo: [NSLocalizedDescriptionKey: "Local model unavailable"]) }
-                    let session = LanguageModelSession(model: SystemLanguageModel.default, instructions: RevisionPrompt.instructions)
-                    let prompt = RevisionPrompt.prompt(format: self.activeInstruction, document: old, phrase: phrase)
-                    let response = try await session.respond(to: prompt, generating: Revision.self)
+                    let next = try await RevisionEngine.revise(previous, with: phrase, presentation: presentation)
                     guard !Task.isCancelled, self.generation == id else { return }
-                    let next = response.content.document.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if next != old {
-                        _ = self.history.record(previous: old, next: next)
-                        self.output = next
-                        if self.liveInsertion, let target = self.target, !target.replace(with: next) { self.target = nil; self.status = "Target changed or unsupported. Use Copy; live insertion stopped." }
+                    _ = self.history.record(previous: previous, next: next)
+                    self.revision = next
+                    guard next.output != self.output else { continue }
+                    self.output = next.output
+                    if self.liveInsertion, let target = self.target, !target.replace(with: next.output) {
+                        self.target = nil
+                        self.status = "Target changed or unsupported. Use Copy; live insertion stopped."
                     }
                 } catch {
                     guard !Task.isCancelled, self.generation == id else { return }
@@ -220,13 +214,30 @@ final class Capture: ObservableObject {
     func copy() { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(output, forType: .string); status = "Copied" }
     func undo() {
         guard !listening, !processing, let previous = history.undo() else { return }
-        output = previous
-        if let target, !target.replace(with: previous) {
+        revision = previous
+        guard previous.output != output else { return }
+        output = previous.output
+        if let target, !target.replace(with: output) {
             self.target = nil
             status = "Target changed or unsupported. Use Copy; live insertion stopped."
         }
     }
-    func clear() { guard !starting else { return }; if listening { stop() }; generation = UUID(); worker?.cancel(); worker = nil; queue.removeAll(); processing = false; history.removeAll(); target = nil; output = ""; transcript = ""; status = "Ready" }
+    func clear() {
+        guard !starting else { return }
+        if listening { stop() }
+        generation = UUID()
+        worker?.cancel()
+        worker = nil
+        queue.removeAll()
+        processing = false
+        history.removeAll()
+        revision = RevisionSnapshot()
+        activePresentation = nil
+        target = nil
+        output = ""
+        transcript = ""
+        status = "Ready"
+    }
 }
 
 @main

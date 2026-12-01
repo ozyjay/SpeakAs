@@ -3,16 +3,16 @@ import XCTest
 @testable import SpeakAs
 
 final class RevisionCoreTests: XCTestCase {
-    func testBuiltInFormatsResolveInstructions() {
+    func testBuiltInFormatsAreAvailableWithoutCustomInstructions() {
         for format in CaptureFormat.allCases where format != .custom {
-            XCTAssertNotNil(format.resolvedInstruction(custom: ""))
+            XCTAssertNotNil(RevisionPresentation(format: format))
         }
     }
 
     func testCustomFormatRequiresNonWhitespaceInstructions() {
-        XCTAssertNil(CaptureFormat.custom.resolvedInstruction(custom: "  \n"))
+        XCTAssertNil(RevisionPresentation(format: .custom, custom: "  \n"))
         XCTAssertEqual(
-            CaptureFormat.custom.resolvedInstruction(custom: "  Markdown table  "),
+            RevisionPresentation(format: .custom, custom: "  Markdown table  ")?.custom,
             "Markdown table"
         )
     }
@@ -31,11 +31,15 @@ final class RevisionCoreTests: XCTestCase {
         XCTAssertTrue(queue.isEmpty)
     }
 
-    func testHistoryRecordsOnlyChangedSnapshots() {
+    func testUndoRestoresBothTheDocumentAndItsRenderedOutput() throws {
+        let initial = try RevisionDocument().applying([.add(.fact, "Launch on Monday")])
+        let updated = try initial.applying([.update(id: 1, text: "Launch on Wednesday")])
+        let previous = RevisionSnapshot(document: initial, output: initial.renderBuiltIn(.bullets))
+        let next = RevisionSnapshot(document: updated, output: updated.renderBuiltIn(.bullets))
         var history = RevisionHistory()
-        XCTAssertFalse(history.record(previous: "same", next: "same"))
-        XCTAssertTrue(history.record(previous: "one", next: "two"))
-        XCTAssertEqual(history.undo(), "one")
+        XCTAssertFalse(history.record(previous: previous, next: previous))
+        XCTAssertTrue(history.record(previous: previous, next: next))
+        XCTAssertEqual(history.undo(), previous)
         XCTAssertNil(history.undo())
     }
 
@@ -48,10 +52,56 @@ final class RevisionCoreTests: XCTestCase {
         XCTAssertNil(TextReplacement.replacing(source, range: CFRange(location: 4, length: 1), with: "x"))
     }
 
-    func testPromptKeepsInputsInNamedSections() {
-        let prompt = RevisionPrompt.prompt(format: "Bullets", document: "Old", phrase: "New")
-        XCTAssertTrue(prompt.contains("Format:\nBullets"))
-        XCTAssertTrue(prompt.contains("Current document:\nOld"))
-        XCTAssertTrue(prompt.contains("New speech:\nNew"))
+    func testTargetedUpdatesPreserveUntouchedItems() throws {
+        let start = try RevisionDocument().applying([
+            .add(.fact, "Launch on Monday"),
+            .add(.fact, "Use blue"),
+            .add(.fact, "Support dark mode"),
+        ])
+        let corrected = try start.applying([
+            .update(id: 1, text: "Launch on Wednesday"),
+            .update(id: 2, text: "Use green"),
+            .add(.fact, "Add offline support"),
+        ])
+        let final = try corrected.applying([.add(.task, "Ask Priya to test offline mode by Tuesday")])
+
+        XCTAssertEqual(Array(final.items.prefix(4)), corrected.items)
+        XCTAssertEqual(final.items.map(\.id), [1, 2, 3, 4, 5])
+        XCTAssertEqual(final.items[2], start.items[2])
+        XCTAssertEqual(try final.applying([]), final)
+    }
+
+    func testRemovalRequiresAnExplicitEditAndNewItemsGetNewIDs() throws {
+        let start = try RevisionDocument().applying([.add(.fact, "Support dark mode")])
+        let removed = try start.applying([.remove(id: 1)])
+        XCTAssertTrue(removed.items.isEmpty)
+        let next = try removed.applying([.add(.fact, "Support offline mode")])
+        XCTAssertEqual(next.items.map(\.id), [2])
+    }
+
+    func testRemovalEvidenceMustComeFromTheNewPhrase() throws {
+        let proposal = ProposedEdit(operation: .remove, itemID: 1, text: "Remove dark mode")
+        XCTAssertThrowsError(try proposal.validated(for: "Add offline support."))
+        XCTAssertEqual(try proposal.validated(for: "Please remove dark mode."), .remove(id: 1))
+    }
+
+    func testInvalidBatchesCannotPartiallyUpdateTheDocument() throws {
+        let start = try RevisionDocument().applying([.add(.fact, "Support dark mode")])
+        XCTAssertThrowsError(try start.applying([.remove(id: 1), .update(id: 99, text: "Unknown")]))
+        XCTAssertThrowsError(try start.applying([.update(id: 1, text: "First"), .remove(id: 1)]))
+        XCTAssertThrowsError(try start.applying([.update(id: 1, text: " \n ")]))
+        XCTAssertThrowsError(try start.applying([.add(.fact, "New item"), .remove(id: 2)]))
+        XCTAssertEqual(start.items.map(\.text), ["Support dark mode"])
+    }
+
+    func testBuiltInLayoutsKeepFactsAndTasksVisible() throws {
+        let document = try RevisionDocument().applying([
+            .add(.fact, "Support dark mode"),
+            .add(.task, "Ask Priya to test offline mode by Tuesday"),
+        ])
+        XCTAssertEqual(document.renderBuiltIn(.bullets), "• Support dark mode\n• Ask Priya to test offline mode by Tuesday")
+        XCTAssertEqual(document.renderBuiltIn(.prose), "Support dark mode. Ask Priya to test offline mode by Tuesday.")
+        XCTAssertEqual(document.renderBuiltIn(.outline), "Notes\n  • Support dark mode\n\nAction items\n  • Ask Priya to test offline mode by Tuesday")
+        XCTAssertEqual(document.renderBuiltIn(.tasks), "Action items\n[ ] Ask Priya to test offline mode by Tuesday\n\nNotes\n• Support dark mode")
     }
 }

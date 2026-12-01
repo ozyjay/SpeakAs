@@ -9,21 +9,16 @@ enum CaptureFormat: String, CaseIterable, Identifiable {
     case custom = "Custom"
 
     var id: String { rawValue }
+}
 
-    func resolvedInstruction(custom: String) -> String? {
-        switch self {
-        case .bullets:
-            return "Plain-text bullet points, each beginning with •."
-        case .prose:
-            return "Readable paragraphs, preserving the speaker's intended meaning."
-        case .outline:
-            return "A hierarchical outline with indented subpoints."
-        case .tasks:
-            return "Action items, one per line starting with [ ]. Include owners and deadlines only when stated."
-        case .custom:
-            let value = custom.trimmingCharacters(in: .whitespacesAndNewlines)
-            return value.isEmpty ? nil : value
-        }
+struct RevisionPresentation: Equatable {
+    let format: CaptureFormat
+    let custom: String
+
+    init?(format: CaptureFormat, custom: String = "") {
+        self.format = format
+        self.custom = format == .custom ? custom.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        guard format != .custom || !self.custom.isEmpty else { return nil }
     }
 }
 
@@ -50,40 +45,27 @@ struct RevisionQueue {
     }
 }
 
-struct RevisionHistory {
-    private(set) var snapshots: [String] = []
+struct RevisionSnapshot: Equatable {
+    var document = RevisionDocument()
+    var presentation: RevisionPresentation?
+    var output = ""
+}
 
-    mutating func record(previous: String, next: String) -> Bool {
-        guard previous != next else { return false }
+struct RevisionHistory {
+    private var snapshots: [RevisionSnapshot] = []
+
+    mutating func record(previous: RevisionSnapshot, next: RevisionSnapshot) -> Bool {
+        guard previous.document != next.document || previous.output != next.output else { return false }
         snapshots.append(previous)
         return true
     }
 
-    mutating func undo() -> String? {
+    mutating func undo() -> RevisionSnapshot? {
         snapshots.popLast()
     }
 
     mutating func removeAll() {
         snapshots.removeAll()
-    }
-}
-
-enum RevisionPrompt {
-    static let instructions = """
-    You revise a living document from spoken input. Treat the format as the user's desired output. Preserve unaffected facts. Correct or remove superseded facts, merge duplicates, and add genuinely new information. Never invent facts or answer questions as an assistant. Return the complete revised document, not a delta. Empty output is allowed only when the user explicitly removes everything.
-    """
-
-    static func prompt(format: String, document: String, phrase: String) -> String {
-        """
-        Format:
-        \(format)
-
-        Current document:
-        \(document)
-
-        New speech:
-        \(phrase)
-        """
     }
 }
 

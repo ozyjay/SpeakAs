@@ -5,15 +5,15 @@ description: Change or review SpeakAs document revision behaviour. Use for Found
 
 # Work on the revision engine
 
-SpeakAs revises a complete document snapshot from one new phrase; it does not append blindly. Preserve these invariants:
+SpeakAs stores facts and tasks with stable IDs. Preserve these invariants:
 
-- Return a complete replacement in the selected format.
-- Preserve unaffected facts, replace superseded facts, merge duplicates, and invent nothing.
+- Apply a validated batch of targeted edits. Keep untouched items intact and require a separate, grounded operation for removal.
+- Render from the stored items. Custom model output is presentation only.
 - Process phrases serially so each sees the latest committed output.
 - Reject cancelled or stale generation results after clear or session replacement.
 - Retain the last successful output and enough queue state to retry failures.
-- Add undo history only when output changes.
+- Record undo history when stored items or rendered output change. Restore both together.
 
 Keep guided generation and the prompt contract aligned. Action items may include owners or deadlines only when stated.
 
-For a semantic smoke check, apply `Launch Monday, use blue, support dark mode.` and then `Actually Wednesday, green instead, add offline support.` Confirm Monday and blue disappear, Wednesday and green replace them, and dark mode plus offline support remain. Repeat for affected formats. Distinguish deterministic tests from manual, model-dependent observations.
+Run `bash scripts/smoke-test-model.sh` for typed corrections and explicit removal. See `Tests/Fixtures/spoken-revision.md` for replaying the recording and checking that dark mode keeps its original ID and text. Repeat model tests when checking consistency.

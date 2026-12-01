@@ -43,7 +43,7 @@ swift test
 
 - Keep UI-observed mutable state and AppKit/Accessibility interactions on `@MainActor`.
 - Preserve cancellation and stale-result guards: cleared or replaced sessions must reject old recognition and generation callbacks.
-- Keep model requests serial unless the state model is deliberately redesigned; each phrase revises the latest complete document snapshot.
+- Keep model requests serial. Apply validated edits to the latest stored items and preserve the IDs and text of untouched items.
 - Add or update privacy usage descriptions when introducing a protected capability.
 - Update the README and architecture document when commands, requirements, behaviour, or limitations change.
 

@@ -28,6 +28,8 @@ open dist/SpeakAs.app
 
 The script produces `dist/SpeakAs.app`, ad-hoc signed for local development. It is not notarised or signed for distribution.
 
+Run `bash scripts/smoke-test-model.sh` for an on-device typed revision check, or follow the [audio fixture guide](Tests/Fixtures/spoken-revision.md) to replay a recording.
+
 ## Use
 
 1. Open SpeakAs; it appears in the menu bar.
@@ -41,7 +43,9 @@ Typed input follows the same revision path without microphone capture. It is use
 
 ## How revision works
 
-A 1.5-second pause in changed partial transcription closes the current speech segment. Recognition immediately starts another segment while model requests are processed in FIFO order. Each request contains the selected format, the current complete document, and one new phrase. Guided generation returns a complete replacement document.
+A 1.5-second pause in changed partial transcription closes the current speech segment. Recognition immediately starts another segment while model requests are processed in FIFO order. Each request contains the current facts and tasks, their stable IDs, and one new phrase. The model proposes additions, updates, and explicit removals. SpeakAs validates and applies the batch, preserving every item that the model leaves untouched. Undo restores both the stored items and their displayed output.
+
+Built-in formats render the stored items directly. Action items shows a checklist and keeps supporting facts under Notes. For Custom, the local model formats the stored items in a separate request.
 
 Live insertion pins the focused Accessibility element, its full text, and the selected range when listening starts. Before every subsequent write, SpeakAs verifies focus and the complete expected text. A focus change, external edit, unsupported setter, or failed verification permanently stops insertion for that session while leaving the generated content available to copy.
 
@@ -52,7 +56,7 @@ See [Architecture](docs/ARCHITECTURE.md) for component and state-flow details.
 Verified locally on 1 December 2026 with Apple Swift 6.4.2 and the macOS 27.2 SDK:
 
 - Debug compilation with `swift build`.
-- Six automated tests covering format resolution, custom-format validation, FIFO failure retry, undo history, UTF-16 Accessibility ranges, and prompt section construction.
+- Ten unit tests cover targeted editing, removal validation, undo, built-in layouts, FIFO retry, and UTF-16 Accessibility ranges. Three opt-in integration tests exercise typed revisions, custom formatting, and recorded speech with the local model.
 - Release app assembly and ad-hoc code-signature verification.
 
 The following checks require interactive use, permissions, audio hardware, and local Apple Intelligence assets. They remain experimental until completed on representative apps and locales:
@@ -66,7 +70,7 @@ The following checks require interactive use, permissions, audio hardware, and l
 
 1. In typed mode, apply `Launch Monday, use blue, support dark mode.` Then apply `Actually Wednesday, green instead, add offline support.` Verify Monday and blue disappear, Wednesday and green replace them, and both dark mode and offline support remain.
 2. Repeat for prose, outline, action items, and a custom format. Clear between independent tests.
-3. Test local speech, pause detection, stop/restart, and speech during inference. Check for missed words at segment boundaries.
+3. Use the [spoken revision fixture](Tests/Fixtures/spoken-revision.md) to test local speech and check output after each phrase. Then test stop/restart and speech during inference. Check for missed words at segment boundaries.
 4. In a disposable TextEdit plain-text document, enable insertion, focus the caret, and use the shortcut. Verify only the managed range changes. Change focus and edit the document manually; each must stop subsequent writes.
 5. Disable Apple Intelligence or deny permissions and confirm that useful errors appear without cloud fallback or lost output.
 6. Test undo, retry, clear, and copy. Exercise a long document and confirm model-context errors remain recoverable.
@@ -75,6 +79,7 @@ The following checks require interactive use, permissions, audio hardware, and l
 
 - Restarting recognition at pauses can lose or duplicate words near segment boundaries; the latest partial transcript is used instead of waiting indefinitely for a final result.
 - Model inference can take seconds, semantic output varies by model version, and long documents can exceed the local model context.
+- The model can misinterpret a phrase or target the wrong item. A custom layout can omit details from the displayed text while the stored items remain available for later edits.
 - Accessibility does not provide atomic compare-and-swap. An external edit can theoretically occur between verification and writing.
 - Rich text, formatting preservation, secure fields, arbitrary web editors, app-specific adapters, and automatic clipboard pasting are unsupported.
 - The shortcut uses event monitors rather than a system-wide hot-key registration API, so conflicts are not detected.
