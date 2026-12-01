@@ -54,21 +54,21 @@ The worker commits the new items and rendered text together and records the prev
 
 ### Accessibility insertion
 
-`ManagedTarget` captures the focused `AXUIElement`, its complete string value, and selection range. A replacement proceeds only when:
+`SystemInsertionTarget` wraps the focused `AXUIElement` and rejects secure text fields reported by macOS. `ManagedTarget` pins the adapter, its complete string value, and selection range. A replacement proceeds only when:
 
 1. the same element remains focused;
-2. its complete value matches the expected snapshot;
+2. its complete UTF-16 value matches the expected snapshot and the range has valid text boundaries;
 3. selected-range and selected-text attributes are writable;
-4. both setters succeed; and
-5. the resulting complete value matches the locally calculated UTF-16 replacement.
+4. setting the selection succeeds, and selection, focus, and value still match on readback;
+5. the text setter succeeds and the resulting value matches the locally calculated replacement.
 
-Any failure discards the target and leaves the menu-bar output available for clipboard copy. This is optimistic concurrency checking, not an atomic transaction; Accessibility offers no compare-and-swap operation.
+Any failure discards the target and leaves the menu-bar output available for clipboard copy. Both revisions and Undo use the same publication path. Turning off live insertion clears the pin. Verification and the final write are separate Accessibility calls, so another app can still change the document between them.
 
 ## Test seams
 
 `RevisionCore.swift` and `RevisionDocument.swift` contain deterministic logic for format selection, edits, queue ordering, undo, and UTF-16 replacement matching Accessibility ranges.
 
-Opt-in integration tests exercise the production revision engine with typed input and a recording transcribed by SpeechAnalyzer. Live capture and Accessibility still require interactive checks.
+Opt-in integration tests exercise the production revision engine with typed input and a recording transcribed by SpeechAnalyzer. The insertion unit tests use in-memory targets to exercise the production safety checks and how Capture handles success and failure. Live capture and cross-application Accessibility compatibility still require interactive checks.
 
 ## Security and privacy posture
 

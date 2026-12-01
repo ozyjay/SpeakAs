@@ -5,58 +5,6 @@ import Speech
 import FoundationModels
 import ApplicationServices
 
-// Only edit a pinned, plain-text accessibility element whose complete value still
-// matches our expected snapshot. Fail closed on external edits or focus changes.
-@MainActor
-final class ManagedTarget {
-    let element: AXUIElement
-    let original: String
-    var expected: String
-    var range: CFRange
-    init?() {
-        guard AXIsProcessTrusted(), let element = Self.focused(),
-              let value = Self.value(element), let range = Self.selection(element),
-              range.location >= 0, range.length >= 0,
-              range.location <= (value as NSString).length,
-              range.length <= (value as NSString).length - range.location else { return nil }
-        self.element = element; self.original = value; self.expected = value; self.range = range
-    }
-    static func focused() -> AXUIElement? {
-        var object: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(AXUIElementCreateSystemWide(), kAXFocusedUIElementAttribute as CFString, &object) == .success,
-              let object, CFGetTypeID(object) == AXUIElementGetTypeID() else { return nil }
-        return (object as! AXUIElement)
-    }
-    static func value(_ element: AXUIElement) -> String? {
-        var object: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, kAXValueAttribute as CFString, &object) == .success else { return nil }
-        return object as? String
-    }
-    static func selection(_ element: AXUIElement) -> CFRange? {
-        var object: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &object) == .success,
-              let object, CFGetTypeID(object) == AXValueGetTypeID() else { return nil }
-        var range = CFRange()
-        guard AXValueGetValue(object as! AXValue, .cfRange, &range) else { return nil }
-        return range
-    }
-    func replace(with text: String) -> Bool {
-        guard let focused = Self.focused(), CFEqual(focused, element), Self.value(element) == expected else { return false }
-        var selectionWritable = DarwinBoolean(false), textWritable = DarwinBoolean(false)
-        guard AXUIElementIsAttributeSettable(element, kAXSelectedTextRangeAttribute as CFString, &selectionWritable) == .success,
-              AXUIElementIsAttributeSettable(element, kAXSelectedTextAttribute as CFString, &textWritable) == .success,
-              selectionWritable.boolValue, textWritable.boolValue else { return false }
-        var selected = range
-        guard let axRange = AXValueCreate(.cfRange, &selected),
-              AXUIElementSetAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, axRange) == .success,
-              AXUIElementSetAttributeValue(element, kAXSelectedTextAttribute as CFString, text as CFString) == .success else { return false }
-        guard let next = TextReplacement.replacing(expected, range: range, with: text) else { return false }
-        guard Self.value(element) == next else { return false }
-        expected = next; range.length = (text as NSString).length
-        return true
-    }
-}
-
 @MainActor
 final class Capture: ObservableObject {
     @Published var format: CaptureFormat = .bullets
@@ -66,7 +14,11 @@ final class Capture: ObservableObject {
     @Published var status = "Ready"
     @Published var listening = false
     @Published var processing = false
-    @Published var liveInsertion = false
+    @Published var liveInsertion = false {
+        didSet {
+            if !liveInsertion { target = nil }
+        }
+    }
     @Published var typed = ""
     private var engine = AVAudioEngine()
     private let recognizer = SFSpeechRecognizer(locale: .current)
@@ -109,9 +61,13 @@ final class Capture: ObservableObject {
             status = "Enter custom format instructions."
             return
         }
-        target = liveInsertion ? ManagedTarget() : nil
+        pinInsertionTarget { ManagedTarget() }
         let speech = await withCheckedContinuation { continuation in SFSpeechRecognizer.requestAuthorization { continuation.resume(returning: $0) } }
-        guard speech == .authorized, await AVCaptureDevice.requestAccess(for: .audio) else { status = "Microphone or speech permission denied."; return }
+        guard speech == .authorized, await AVCaptureDevice.requestAccess(for: .audio) else {
+            target = nil
+            status = "Microphone or speech permission denied."
+            return
+        }
         activePresentation = presentation
         listening = true
         beginSegment()
@@ -188,14 +144,7 @@ final class Capture: ObservableObject {
                 do {
                     let next = try await RevisionEngine.revise(previous, with: phrase, presentation: presentation)
                     guard !Task.isCancelled, self.generation == id else { return }
-                    _ = self.history.record(previous: previous, next: next)
-                    self.revision = next
-                    guard next.output != self.output else { continue }
-                    self.output = next.output
-                    if self.liveInsertion, let target = self.target, !target.replace(with: next.output) {
-                        self.target = nil
-                        self.status = "Target changed or unsupported. Use Copy; live insertion stopped."
-                    }
+                    self.commitRevision(next)
                 } catch {
                     guard !Task.isCancelled, self.generation == id else { return }
                     self.queue.requeueFront(phrase)
@@ -210,17 +159,31 @@ final class Capture: ObservableObject {
             }
         }
     }
+    func pinInsertionTarget(_ acquire: () -> ManagedTarget?) {
+        target = liveInsertion ? acquire() : nil
+    }
+
+    func commitRevision(_ next: RevisionSnapshot) {
+        _ = history.record(previous: revision, next: next)
+        revision = next
+        publishOutput(next.output)
+    }
+
+    private func publishOutput(_ text: String) {
+        guard text != output else { return }
+        output = text
+        if liveInsertion, let target, !target.replace(with: text) {
+            self.target = nil
+            status = "Target changed or unsupported. Use Copy; live insertion stopped."
+        }
+    }
+
     func retry() { guard !processing, !queue.isEmpty else { return }; startWorkerIfNeeded() }
     func copy() { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(output, forType: .string); status = "Copied" }
     func undo() {
         guard !listening, !processing, let previous = history.undo() else { return }
         revision = previous
-        guard previous.output != output else { return }
-        output = previous.output
-        if let target, !target.replace(with: output) {
-            self.target = nil
-            status = "Target changed or unsupported. Use Copy; live insertion stopped."
-        }
+        publishOutput(previous.output)
     }
     func clear() {
         guard !starting else { return }

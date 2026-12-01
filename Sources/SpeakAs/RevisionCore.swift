@@ -70,15 +70,24 @@ struct RevisionHistory {
 }
 
 enum TextReplacement {
-    static func replacing(_ value: String, range: CFRange, with replacement: String) -> String? {
-        let utf16Length = (value as NSString).length
+    static func stringRange(_ range: CFRange, in value: String) -> Range<String.Index>? {
+        let utf16 = value.utf16
+        let utf16Length = utf16.count
         guard range.location >= 0,
               range.length >= 0,
               range.location <= utf16Length,
               range.length <= utf16Length - range.location else { return nil }
-        return (value as NSString).replacingCharacters(
-            in: NSRange(location: range.location, length: range.length),
-            with: replacement
-        )
+        let lower = utf16.index(utf16.startIndex, offsetBy: range.location)
+        let upper = utf16.index(lower, offsetBy: range.length)
+        guard let start = String.Index(lower, within: value),
+              let end = String.Index(upper, within: value) else { return nil }
+        return start..<end
+    }
+
+    static func replacing(_ value: String, range: CFRange, with replacement: String) -> String? {
+        guard let range = stringRange(range, in: value) else { return nil }
+        var result = value
+        result.replaceSubrange(range, with: replacement)
+        return result
     }
 }

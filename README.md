@@ -30,6 +30,8 @@ The script produces `dist/SpeakAs.app`, ad-hoc signed for local development. It 
 
 Run `bash scripts/smoke-test-model.sh` for an on-device typed revision check, or follow the [audio fixture guide](Tests/Fixtures/spoken-revision.md) to replay a recording.
 
+Run `swift test --filter LiveInsertionTests` for the insertion safety tests. They use in-memory targets and need no Accessibility permissions.
+
 ## Use
 
 1. Open SpeakAs; it appears in the menu bar.
@@ -47,7 +49,7 @@ A 1.5-second pause in changed partial transcription closes the current speech se
 
 Built-in formats render the stored items directly. Action items shows a checklist and keeps supporting facts under Notes. For Custom, the local model formats the stored items in a separate request.
 
-Live insertion pins the focused Accessibility element, its full text, and the selected range when listening starts. Before every subsequent write, SpeakAs verifies focus and the complete expected text. A focus change, external edit, unsupported setter, or failed verification permanently stops insertion for that session while leaving the generated content available to copy.
+Live insertion pins the focused Accessibility element, its full text, and the selected range when listening starts. Before writing, SpeakAs reselects the managed range and verifies the selection, focus, and exact expected text. A focus change, external edit, unsupported setter, or failed verification permanently stops insertion for that session while leaving the generated content available to copy. Turning live insertion off drops the pinned target, including for Undo.
 
 See [Architecture](docs/ARCHITECTURE.md) for component and state-flow details.
 
@@ -56,7 +58,7 @@ See [Architecture](docs/ARCHITECTURE.md) for component and state-flow details.
 Verified locally on 1 December 2026 with Apple Swift 6.4.2 and the macOS 27.2 SDK:
 
 - Debug compilation with `swift build`.
-- Ten unit tests cover targeted editing, removal validation, undo, built-in layouts, FIFO retry, and UTF-16 Accessibility ranges. Three opt-in integration tests exercise typed revisions, custom formatting, and recorded speech with the local model.
+- Twenty unit tests cover revision and live insertion, including UTF-16 ranges, lost focus, external edits, setter failures, local Undo, and clipboard fallback. Three opt-in integration tests exercise typed revisions, custom formatting, and recorded speech with the local model.
 - Release app assembly and ad-hoc code-signature verification.
 
 The following checks require interactive use, permissions, audio hardware, and local Apple Intelligence assets. They remain experimental until completed on representative apps and locales:
@@ -64,14 +66,16 @@ The following checks require interactive use, permissions, audio hardware, and l
 - Microphone transcription, pause-boundary accuracy, and continued capture during model inference.
 - Semantic output quality across all built-in and custom formats.
 - Global shortcut behaviour across foreground applications and keyboard configurations.
-- Accessibility insertion compatibility beyond a disposable TextEdit plain-text document.
+- Real cross-application Accessibility insertion in a disposable TextEdit plain-text document and compatibility with other editors.
 
 ## Manual acceptance checks
 
 1. In typed mode, apply `Launch Monday, use blue, support dark mode.` Then apply `Actually Wednesday, green instead, add offline support.` Verify Monday and blue disappear, Wednesday and green replace them, and both dark mode and offline support remain.
 2. Repeat for prose, outline, action items, and a custom format. Clear between independent tests.
 3. Use the [spoken revision fixture](Tests/Fixtures/spoken-revision.md) to test local speech and check output after each phrase. Then test stop/restart and speech during inference. Check for missed words at segment boundaries.
-4. In a disposable TextEdit plain-text document, enable insertion, focus the caret, and use the shortcut. Verify only the managed range changes. Change focus and edit the document manually; each must stop subsequent writes.
+4. In a disposable TextEdit plain-text document, type `Before 😀 REPLACE ME after`. Enable insertion in SpeakAs, select just `REPLACE ME`, and start capture from TextEdit with the shortcut. Speak two phrases and check that the second revision updates the same span. The prefix, emoji and suffix should stay intact. Repeat with a caret instead of a selection.
+   - During a fresh capture, switch to a different disposable document before the next revision. Check that SpeakAs leaves both documents unchanged and the result remains available via Copy. Return to the first document and confirm insertion stays off for the session.
+   - During another fresh capture, edit the prefix yourself between revisions. Check that SpeakAs preserves the edit, stops writing, and keeps generating output for Copy.
 5. Disable Apple Intelligence or deny permissions and confirm that useful errors appear without cloud fallback or lost output.
 6. Test undo, retry, clear, and copy. Exercise a long document and confirm model-context errors remain recoverable.
 
