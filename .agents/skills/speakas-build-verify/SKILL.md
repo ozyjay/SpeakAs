@@ -7,11 +7,11 @@ description: Build, package, and verify SpeakAs. Use for compile failures, tests
 
 Inspect `Package.swift`, `scripts/build.sh`, `Info.plist`, and affected source first. Preserve the macOS 26 and on-device constraints unless explicitly changed.
 
-Run checks proportionate to the work:
+Run checks proportionate to the work in PowerShell (`pwsh`):
 
 1. `swift build` for compilation.
 2. `swift test` for automated behaviour.
-3. `./scripts/build.sh` for bundle assembly, metadata, resources, and ad-hoc signing.
-4. `codesign --verify --deep --strict dist/SpeakAs.app` when signing is relevant.
+3. `bash ./scripts/build.sh` for the default ad-hoc build. Follow the README's `SPEAKAS_SIGN_IDENTITY` workflow when testing privacy permissions across rebuilds.
+4. `codesign --verify --deep --strict` for signature verification. To check signing continuity, compare the designated requirement across different builds.
 
-The script produces an ad-hoc signed development app, not a notarised distribution. Use the README acceptance checks for manual validation. Exercise typed input before checks requiring Apple Intelligence, Speech, microphone, or Accessibility permissions. Report automated and manual results separately; record an environment block as unverified rather than as a product failure.
+Both outputs are local testing builds. Use the README acceptance checks for manual validation. Exercise typed input before checks requiring Apple Intelligence, Speech, microphone, or Accessibility permissions. Report automated and manual results separately; record an environment block as unverified rather than as a product failure.

@@ -16,4 +16,4 @@ SpeakAs stores facts and tasks with stable IDs. Preserve these invariants:
 
 Keep guided generation and the prompt contract aligned. Action items may include owners or deadlines only when stated.
 
-Run `bash scripts/smoke-test-model.sh` for typed corrections and explicit removal. See `Tests/Fixtures/spoken-revision.md` for replaying the recording and checking that dark mode keeps its original ID and text. Repeat model tests when checking consistency.
+From PowerShell (`pwsh`), run `bash ./scripts/smoke-test-model.sh` for typed corrections and explicit removal. See `Tests/Fixtures/spoken-revision.md` for replaying the recording and checking that dark mode keeps its original ID and text. Repeat model tests when checking consistency.

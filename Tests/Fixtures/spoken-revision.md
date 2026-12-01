@@ -22,12 +22,16 @@ For a control run, apply the same lines in typed mode, waiting for each revision
 
 ## Automated file replay
 
-From the repository root, run:
+From the repository root in PowerShell (`pwsh`), run:
 
-```sh
-SPEAKAS_TEST_AUDIO=1 swift test --filter SpokenRevisionIntegrationTests
+```powershell
+pwsh -NoProfile -Command {
+    $env:SPEAKAS_TEST_AUDIO = '1'
+    swift test --filter SpokenRevisionIntegrationTests
+    exit $LASTEXITCODE
+}
 ```
 
-The test reads the fixture directly with Apple's on-device SpeechAnalyzer, splits the transcript at the spoken cues, and sends each phrase through the production revision engine. It reports each checkpoint and checks that the original dark-mode item keeps its ID and text. Australian or US English speech assets and a ready Apple Intelligence model are required. To let Apple install the speech asset on the first run, add `SPEAKAS_INSTALL_SPEECH_ASSET=1` before `swift test`.
+The test reads the fixture directly with Apple's on-device SpeechAnalyzer, splits the transcript at the spoken cues, and sends each phrase through the production revision engine. It reports each checkpoint and checks that the original dark-mode item keeps its ID and text. Australian or US English speech assets and a ready Apple Intelligence model are required. To let Apple install the speech asset on the first run, add `$env:SPEAKAS_INSTALL_SPEECH_ASSET = '1'` before `swift test` inside the command block.
 
 Plain `swift test` skips file replay. The app uses a different recogniser for live capture, so microphone input, partial results and pause detection still need the manual check above.

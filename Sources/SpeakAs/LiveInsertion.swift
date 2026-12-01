@@ -1,5 +1,29 @@
 import ApplicationServices
 import Foundation
+import OSLog
+
+enum InsertionFailure: String, Error {
+    case permissionDenied, noFocusedElement, secureField, unreadableText, invalidSelection
+    case focusChanged, textChanged, selectionNotWritable, selectionWriteFailed
+    case selectionDidNotMatch, textWriteFailed, textDidNotMatch
+
+    var message: String {
+        switch self {
+        case .permissionDenied: "Grant SpeakAs Accessibility permission in System Settings."
+        case .noFocusedElement: "Focus a plain-text field before starting."
+        case .secureField: "Secure fields are unsupported."
+        case .unreadableText: "SpeakAs couldn’t read the target’s text."
+        case .invalidSelection: "SpeakAs couldn’t read a valid text selection."
+        case .focusChanged: "The target field lost focus."
+        case .textChanged: "The target text changed outside SpeakAs."
+        case .selectionNotWritable: "This field doesn’t allow Accessibility text replacement."
+        case .selectionWriteFailed: "The target refused the selection."
+        case .selectionDidNotMatch: "The target returned a different selection."
+        case .textWriteFailed: "The target refused the replacement text."
+        case .textDidNotMatch: "The resulting text couldn’t be verified. Check the target before retrying."
+        }
+    }
+}
 
 @MainActor
 protocol InsertionTarget: AnyObject {
@@ -17,15 +41,16 @@ final class ManagedTarget {
     private var target: (any InsertionTarget)?
     private var expected: String
     private var range: CFRange
+    private(set) var failure: InsertionFailure?
 
-    convenience init?() {
-        guard let target = SystemInsertionTarget.pinFocusedElement() else { return nil }
-        self.init(target: target)
+    convenience init() throws {
+        try self.init(target: SystemInsertionTarget.pinFocusedElement())
     }
 
-    init?(target: any InsertionTarget) {
-        guard let value = target.value, let range = target.selection,
-              TextReplacement.stringRange(range, in: value) != nil else { return nil }
+    init(target: any InsertionTarget) throws {
+        guard let value = target.value else { throw InsertionFailure.unreadableText }
+        guard let range = target.selection, TextReplacement.stringRange(range, in: value) != nil
+        else { throw InsertionFailure.invalidSelection }
         self.target = target
         self.expected = value
         self.range = range
@@ -33,25 +58,29 @@ final class ManagedTarget {
 
     func replace(with text: String) -> Bool {
         guard let target else { return false }
-        guard target.isFocused,
-              hasValue(expected, in: target),
-              let next = TextReplacement.replacing(expected, range: range, with: text),
-              target.canReplaceSelection,
-              target.select(range),
-              let selection = target.selection,
-              selection.location == range.location, selection.length == range.length,
-              target.isFocused,
-              hasValue(expected, in: target),
-              target.replaceSelection(with: text),
-              hasValue(next, in: target)
-        else {
-            self.target = nil
-            return false
-        }
+        guard target.isFocused else { return stop(.focusChanged) }
+        guard hasValue(expected, in: target) else { return stop(.textChanged) }
+        guard let next = TextReplacement.replacing(expected, range: range, with: text)
+        else { return stop(.invalidSelection) }
+        guard target.canReplaceSelection else { return stop(.selectionNotWritable) }
+        guard target.select(range) else { return stop(.selectionWriteFailed) }
+        guard let selection = target.selection,
+              selection.location == range.location, selection.length == range.length
+        else { return stop(.selectionDidNotMatch) }
+        guard target.isFocused else { return stop(.focusChanged) }
+        guard hasValue(expected, in: target) else { return stop(.textChanged) }
+        guard target.replaceSelection(with: text) else { return stop(.textWriteFailed) }
+        guard hasValue(next, in: target) else { return stop(.textDidNotMatch) }
 
         expected = next
         range.length = text.utf16.count
         return true
+    }
+
+    private func stop(_ failure: InsertionFailure) -> Bool {
+        self.failure = failure
+        target = nil
+        return false
     }
 
     private func hasValue(_ expected: String, in target: any InsertionTarget) -> Bool {
@@ -67,10 +96,12 @@ private final class SystemInsertionTarget: InsertionTarget {
         self.element = element
     }
 
-    static func pinFocusedElement() -> SystemInsertionTarget? {
-        guard AXIsProcessTrusted(), let element = focusedElement() else { return nil }
+    static func pinFocusedElement() throws -> SystemInsertionTarget {
+        guard AXIsProcessTrusted() else { throw InsertionFailure.permissionDenied }
+        guard let element = focusedElement() else { throw InsertionFailure.noFocusedElement }
         let target = SystemInsertionTarget(element: element)
-        guard (target.attribute(kAXSubroleAttribute) as? String) != kAXSecureTextFieldSubrole else { return nil }
+        guard (target.attribute(kAXSubroleAttribute) as? String) != kAXSecureTextFieldSubrole
+        else { throw InsertionFailure.secureField }
         return target
     }
 
@@ -98,22 +129,38 @@ private final class SystemInsertionTarget: InsertionTarget {
     func select(_ range: CFRange) -> Bool {
         var range = range
         guard let value = AXValueCreate(.cfRange, &range) else { return false }
-        return AXUIElementSetAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, value) == .success
+        return setAttribute(kAXSelectedTextRangeAttribute, value: value)
     }
 
     func replaceSelection(with text: String) -> Bool {
-        AXUIElementSetAttributeValue(element, kAXSelectedTextAttribute as CFString, text as CFString) == .success
+        setAttribute(kAXSelectedTextAttribute, value: text as CFString)
+    }
+
+    private func setAttribute(_ name: String, value: CFTypeRef) -> Bool {
+        let result = AXUIElementSetAttributeValue(element, name as CFString, value)
+        if result != .success {
+            Diagnostics.insertion.info("AX set \(name, privacy: .public) failed (\(result.rawValue))")
+        }
+        return result == .success
     }
 
     private func attribute(_ name: String) -> CFTypeRef? {
         var object: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, name as CFString, &object) == .success else { return nil }
+        let result = AXUIElementCopyAttributeValue(element, name as CFString, &object)
+        guard result == .success else {
+            Diagnostics.insertion.info("AX read \(name, privacy: .public) failed (\(result.rawValue))")
+            return nil
+        }
         return object
     }
 
     private func isSettable(_ name: String) -> Bool {
         var writable = DarwinBoolean(false)
-        return AXUIElementIsAttributeSettable(element, name as CFString, &writable) == .success && writable.boolValue
+        let result = AXUIElementIsAttributeSettable(element, name as CFString, &writable)
+        if result != .success || !writable.boolValue {
+            Diagnostics.insertion.info("AX attribute \(name, privacy: .public) not writable (\(result.rawValue))")
+        }
+        return result == .success && writable.boolValue
     }
 
     private static func focusedElement() -> AXUIElement? {

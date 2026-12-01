@@ -6,7 +6,7 @@ import XCTest
 final class LiveInsertionTests: XCTestCase {
     func testRevisionsReplaceOnlyTheManagedUTF16Range() async throws {
         let field = TestInsertionTarget("Before 😀old after", at: 9, length: 3)
-        let target = try XCTUnwrap(ManagedTarget(target: field))
+        let target = try ManagedTarget(target: field)
 
         XCTAssertTrue(target.replace(with: "💡 Update"))
         XCTAssertEqual(field.value, "Before 😀💡 Update after")
@@ -17,7 +17,7 @@ final class LiveInsertionTests: XCTestCase {
 
     func testInsertingAtACaretAndClearingTheManagedTextKeepsItsPosition() async throws {
         let field = TestInsertionTarget("Before | after", at: 7)
-        let target = try XCTUnwrap(ManagedTarget(target: field))
+        let target = try ManagedTarget(target: field)
 
         XCTAssertTrue(target.replace(with: "First"))
         XCTAssertEqual(field.value, "Before First| after")
@@ -37,22 +37,27 @@ final class LiveInsertionTests: XCTestCase {
             CFRange(location: 2, length: 0),
         ] {
             field.selection = range
-            XCTAssertNil(ManagedTarget(target: field))
+            XCTAssertThrowsError(try ManagedTarget(target: field)) { error in
+                XCTAssertEqual(error as? InsertionFailure, .invalidSelection)
+            }
         }
         field.selection = nil
-        XCTAssertNil(ManagedTarget(target: field))
+        XCTAssertThrowsError(try ManagedTarget(target: field))
         field.selection = CFRange(location: 0, length: 0)
         field.value = nil
-        XCTAssertNil(ManagedTarget(target: field))
+        XCTAssertThrowsError(try ManagedTarget(target: field)) { error in
+            XCTAssertEqual(error as? InsertionFailure, .unreadableText)
+        }
     }
 
     func testExternalEditStopsInsertionEvenIfTheTextLooksTheSame() async throws {
         let field = TestInsertionTarget("café", at: 4)
-        let target = try XCTUnwrap(ManagedTarget(target: field))
+        let target = try ManagedTarget(target: field)
         field.value = "cafe\u{301}"
         XCTAssertEqual(field.value, "café", "Swift equality treats the different UTF-16 forms as equal.")
 
         XCTAssertFalse(target.replace(with: "Next"))
+        XCTAssertEqual(target.failure, .textChanged)
         field.value = "café"
         XCTAssertFalse(target.replace(with: "Still blocked"))
         XCTAssertTrue(field.rangeWrites.isEmpty)
@@ -62,14 +67,14 @@ final class LiveInsertionTests: XCTestCase {
     func testUnwritableAttributesAndRejectedSelectionNeverWriteText() async throws {
         let unwritable = TestInsertionTarget("Keep", at: 0)
         unwritable.canReplaceSelection = false
-        let first = try XCTUnwrap(ManagedTarget(target: unwritable))
+        let first = try ManagedTarget(target: unwritable)
         XCTAssertFalse(first.replace(with: "Next"))
         XCTAssertTrue(unwritable.rangeWrites.isEmpty)
         XCTAssertTrue(unwritable.textWrites.isEmpty)
 
         let rejectsSelection = TestInsertionTarget("Keep", at: 0)
         rejectsSelection.acceptsSelection = false
-        let second = try XCTUnwrap(ManagedTarget(target: rejectsSelection))
+        let second = try ManagedTarget(target: rejectsSelection)
         XCTAssertFalse(second.replace(with: "Next"))
         XCTAssertEqual(rejectsSelection.rangeWrites.count, 1)
         XCTAssertTrue(rejectsSelection.textWrites.isEmpty)
@@ -77,7 +82,7 @@ final class LiveInsertionTests: XCTestCase {
 
     func testIncorrectSelectionReadbackPreventsTextWrite() async throws {
         let field = TestInsertionTarget("Keep", at: 0)
-        let target = try XCTUnwrap(ManagedTarget(target: field))
+        let target = try ManagedTarget(target: field)
         field.afterSelectionWrite = { field in field.selection = CFRange(location: 1, length: 0) }
 
         XCTAssertFalse(target.replace(with: "Next"))
@@ -88,13 +93,13 @@ final class LiveInsertionTests: XCTestCase {
     func testFocusOrValueChangeWhileReselectingPreventsTextWrite() async throws {
         let losesFocus = TestInsertionTarget("Keep", at: 0)
         losesFocus.afterSelectionWrite = { field in field.isFocused = false }
-        let first = try XCTUnwrap(ManagedTarget(target: losesFocus))
+        let first = try ManagedTarget(target: losesFocus)
         XCTAssertFalse(first.replace(with: "Next"))
         XCTAssertTrue(losesFocus.textWrites.isEmpty)
 
         let externallyEdited = TestInsertionTarget("Keep", at: 0)
         externallyEdited.afterSelectionWrite = { field in field.value = "User edit" }
-        let second = try XCTUnwrap(ManagedTarget(target: externallyEdited))
+        let second = try ManagedTarget(target: externallyEdited)
         XCTAssertFalse(second.replace(with: "Next"))
         XCTAssertEqual(externallyEdited.value, "User edit")
         XCTAssertTrue(externallyEdited.textWrites.isEmpty)
@@ -103,7 +108,7 @@ final class LiveInsertionTests: XCTestCase {
     func testFailedWriteOrIncorrectReadbackPermanentlyDisablesTarget() async throws {
         let rejectsText = TestInsertionTarget("Keep", at: 0)
         rejectsText.acceptsText = false
-        let first = try XCTUnwrap(ManagedTarget(target: rejectsText))
+        let first = try ManagedTarget(target: rejectsText)
         XCTAssertFalse(first.replace(with: "Next"))
         rejectsText.acceptsText = true
         XCTAssertFalse(first.replace(with: "Still blocked"))
@@ -111,9 +116,10 @@ final class LiveInsertionTests: XCTestCase {
 
         let wrongReadback = TestInsertionTarget("Keep", at: 0)
         wrongReadback.textReadback = "Unexpected"
-        let second = try XCTUnwrap(ManagedTarget(target: wrongReadback))
+        let second = try ManagedTarget(target: wrongReadback)
         XCTAssertFalse(second.replace(with: "Next"))
         XCTAssertEqual(wrongReadback.value, "Unexpected")
+        XCTAssertEqual(second.failure, .textDidNotMatch)
         wrongReadback.value = "Keep"
         XCTAssertFalse(second.replace(with: "Still blocked"))
         XCTAssertEqual(wrongReadback.textWrites, ["Next"])
@@ -123,14 +129,14 @@ final class LiveInsertionTests: XCTestCase {
         let field = TestInsertionTarget("Before | after", at: 7)
         let capture = Capture()
         capture.liveInsertion = true
-        capture.pinInsertionTarget { ManagedTarget(target: field) }
+        capture.pinInsertionTarget { try ManagedTarget(target: field) }
         capture.commitRevision(RevisionSnapshot(output: "First"))
 
         field.isFocused = false
         capture.commitRevision(RevisionSnapshot(output: "Second"))
         XCTAssertEqual(field.value, "Before First| after")
         XCTAssertEqual(capture.output, "Second")
-        XCTAssertTrue(capture.status.contains("Use Copy"))
+        XCTAssertTrue(capture.insertionIssue?.contains("The target field lost focus. Use Copy.") == true)
 
         field.isFocused = true
         capture.commitRevision(RevisionSnapshot(output: "Third"))
@@ -140,15 +146,27 @@ final class LiveInsertionTests: XCTestCase {
         XCTAssertEqual(field.textWrites, ["First"])
     }
 
+    func testPinFailureRemainsVisibleAfterOutputUpdates() async {
+        let capture = Capture()
+        capture.liveInsertion = true
+        capture.pinInsertionTarget { throw InsertionFailure.permissionDenied }
+        capture.commitRevision(RevisionSnapshot(output: "Available for copy"))
+
+        XCTAssertEqual(capture.output, "Available for copy")
+        XCTAssertTrue(capture.insertionIssue?.contains("Accessibility permission") == true)
+        capture.liveInsertion = false
+        XCTAssertNil(capture.insertionIssue)
+    }
+
     func testUndoWritesOnlyToAnActiveTargetAndOptOutDropsThePin() async {
         let field = TestInsertionTarget("Before | after", at: 7)
         let capture = Capture()
         capture.pinInsertionTarget {
             XCTFail("Insertion should never pin a target before opt-in.")
-            return ManagedTarget(target: field)
+            return try ManagedTarget(target: field)
         }
         capture.liveInsertion = true
-        capture.pinInsertionTarget { ManagedTarget(target: field) }
+        capture.pinInsertionTarget { try ManagedTarget(target: field) }
         capture.commitRevision(RevisionSnapshot(output: "First"))
         capture.commitRevision(RevisionSnapshot(output: "Second"))
         capture.undo()

@@ -26,7 +26,7 @@ There is no server, persistence layer, telemetry, account, API key, or external 
 
 ### SwiftUI app shell
 
-`SpeakAsApp` owns one `Capture` object for the app lifetime. `MenuBarExtra` exposes format selection, capture controls, status, generated output, typed input, copy, undo, retry, and clear.
+`SpeakAsDelegate` owns one `Capture` object for the app lifetime. It registers the system-wide hot key at launch and unregisters it on quit. `MenuBarExtra` observes the capture state and exposes format selection, capture controls, status, generated output, typed input, copy, undo, retry, and clear.
 
 ### Capture coordinator
 
@@ -48,7 +48,7 @@ A new recognition segment can begin while the revision worker is processing earl
 
 `RevisionQueue` preserves phrase order. `RevisionEngine` starts a fresh `LanguageModelSession` per phrase and requests guided edits against the latest `RevisionDocument`. The document stores independent facts and tasks with IDs assigned by the app. Updates and removals target existing IDs. A removal also requires a quote from the current phrase.
 
-`RevisionDocument` applies the batch to a copy and rejects unknown IDs, duplicate targets, and empty item text. Unaddressed items retain their ID, kind, and text. Built-in layouts render directly from the stored items. Custom layouts use a second local model request whose output is only used for presentation.
+`RevisionDocument` applies the batch to a copy and rejects unknown IDs, duplicate targets, and empty item text. Unaddressed items retain their ID, kind, and text. Built-in layouts render matching text once across item IDs and prefer checklist entries over identical notes in grouped layouts. Custom layouts use a second local model request whose output is only used for presentation.
 
 The worker commits the new items and rendered text together and records the previous snapshot for Undo. On failure, it leaves the snapshot intact, returns the phrase to the front of the queue, and offers Retry or Clear.
 
@@ -74,6 +74,6 @@ Opt-in integration tests exercise the production revision engine with typed inpu
 
 - Recognition refuses locales without on-device support and sets `requiresOnDeviceRecognition`.
 - Generation uses `SystemLanguageModel.default` only after availability checks.
-- Captured content and generated documents remain in process memory unless the user copies or inserts them.
+- Captured content and generated documents remain in process memory unless the user copies or inserts them. Unified logs record local state changes and numeric Accessibility errors without storing the content.
 - Insertion is opt-in and stops on uncertainty.
 - Privacy-sensitive capabilities have purpose strings in `Info.plist`.

@@ -4,7 +4,7 @@
 
 SpeakAs is a standalone macOS menu-bar app that turns natural speech into a living document. Instead of appending a raw transcript, it uses Apple’s on-device system language model to preserve useful material, replace superseded facts, merge duplicates, and reshape the complete result in the format you chose.
 
-MVP1 supports bullet points, prose, outlines, action items, and custom format instructions. It also provides typed input for low-friction testing, local undo, clipboard copy, a global Control–Option–Space shortcut, and experimental insertion into the focused plain-text field.
+MVP1 supports bullet points, prose, outlines, action items, and custom format instructions. It also provides typed input for low-friction testing, local undo, clipboard copy, a global Control–Shift–Command–Space shortcut, and experimental insertion into the focused plain-text field.
 
 ## Privacy and requirements
 
@@ -13,24 +13,49 @@ MVP1 supports bullet points, prose, outlines, action items, and custom format in
 - Apple Intelligence enabled and its on-device model ready.
 - A locale supported by on-device Speech recognition.
 - Microphone and Speech Recognition permission for voice capture.
-- Accessibility permission for the global shortcut and experimental insertion.
+- Accessibility permission for experimental insertion.
 
 SpeakAs has no cloud service, analytics, API keys, or external model downloads. Speech requests set `requiresOnDeviceRecognition`, after confirming the locale reports `supportsOnDeviceRecognition`. Language-model requests use `SystemLanguageModel.default` locally.
 
 ## Build and test
 
-```sh
+From the repository root in PowerShell (`pwsh`):
+
+```powershell
 swift build
 swift test
-./scripts/build.sh
+bash ./scripts/build.sh
 open dist/SpeakAs.app
 ```
 
 The script produces `dist/SpeakAs.app`, ad-hoc signed for local development. It is not notarised or signed for distribution.
 
+For repeated live-insertion testing, use an Apple Development signing identity from your Keychain:
+
+```powershell
+pwsh -NoProfile -Command {
+    $env:SPEAKAS_SIGN_IDENTITY = 'Apple Development'
+    bash ./scripts/build.sh debug
+    exit $LASTEXITCODE
+}
+```
+
+The signed build goes to `dist/development/SpeakAs.app`. If Keychain has multiple matching identities, use the exact identity name or certificate hash shown by `security find-identity -v -p codesigning`. Quit the previous copy of SpeakAs before opening the signed build. Grant the signed build access once in **System Settings → Privacy & Security → Device Control and Data Access** (labelled **Accessibility** on some macOS versions). Keep using the same bundle ID, signing identity and app path for subsequent tests.
+
 Run `bash scripts/smoke-test-model.sh` for an on-device typed revision check, or follow the [audio fixture guide](Tests/Fixtures/spoken-revision.md) to replay a recording.
 
 Run `swift test --filter LiveInsertionTests` for the insertion safety tests. They use in-memory targets and need no Accessibility permissions.
+
+To run the full suite with both opt-in integrations, use a child PowerShell process so the flags apply only to that run:
+
+```powershell
+pwsh -NoProfile -Command {
+    $env:SPEAKAS_TEST_AUDIO = '1'
+    $env:SPEAKAS_TEST_MODEL = '1'
+    swift test
+    exit $LASTEXITCODE
+}
+```
 
 ## Use
 
@@ -38,7 +63,7 @@ Run `swift test --filter LiveInsertionTests` for the insertion safety tests. The
 2. Choose a format. For Custom, enter non-empty format instructions.
 3. Optionally enable live insertion and grant Accessibility permission.
 4. If using insertion, focus a disposable plain-text document at the intended selection or caret.
-5. Press Control–Option–Space to start speaking, then press it again to stop. You can also use the menu buttons.
+5. Press Control–Shift–Command–Space to start speaking, then press it again to stop. You can also use the menu buttons.
 6. If insertion is off or stops safely, use Copy and paste the result yourself.
 
 Typed input follows the same revision path without microphone capture. It is useful for checking semantic behaviour and format instructions.
@@ -47,7 +72,7 @@ Typed input follows the same revision path without microphone capture. It is use
 
 A 1.5-second pause in changed partial transcription closes the current speech segment. Recognition immediately starts another segment while model requests are processed in FIFO order. Each request contains the current facts and tasks, their stable IDs, and one new phrase. The model proposes additions, updates, and explicit removals. SpeakAs validates and applies the batch, preserving every item that the model leaves untouched. Undo restores both the stored items and their displayed output.
 
-Built-in formats render the stored items directly. Action items shows a checklist and keeps supporting facts under Notes. For Custom, the local model formats the stored items in a separate request.
+Built-in formats render the stored items directly and show matching text once even if it has multiple item IDs. Action items shows a checklist and keeps supporting facts under Notes. For Custom, the local model formats the stored items in a separate request.
 
 Live insertion pins the focused Accessibility element, its full text, and the selected range when listening starts. Before writing, SpeakAs reselects the managed range and verifies the selection, focus, and exact expected text. A focus change, external edit, unsupported setter, or failed verification permanently stops insertion for that session while leaving the generated content available to copy. Turning live insertion off drops the pinned target, including for Undo.
 
@@ -58,7 +83,7 @@ See [Architecture](docs/ARCHITECTURE.md) for component and state-flow details.
 Verified locally on 1 December 2026 with Apple Swift 6.4.2 and the macOS 27.2 SDK:
 
 - Debug compilation with `swift build`.
-- Twenty unit tests cover revision and live insertion, including UTF-16 ranges, lost focus, external edits, setter failures, local Undo, and clipboard fallback. Three opt-in integration tests exercise typed revisions, custom formatting, and recorded speech with the local model.
+- Twenty-four unit tests cover revision, the shortcut, and live insertion, including duplicate items, UTF-16 ranges, lost focus, external edits, setter failures, local Undo, and clipboard fallback. Four opt-in integration tests exercise typed revisions, custom formatting, and recorded speech with the local model.
 - Release app assembly and ad-hoc code-signature verification.
 
 The following checks require interactive use, permissions, audio hardware, and local Apple Intelligence assets. They remain experimental until completed on representative apps and locales:
@@ -79,6 +104,26 @@ The following checks require interactive use, permissions, audio hardware, and l
 5. Disable Apple Intelligence or deny permissions and confirm that useful errors appear without cloud fallback or lost output.
 6. Test undo, retry, clear, and copy. Exercise a long document and confirm model-context errors remain recoverable.
 
+## Troubleshooting live insertion
+
+The menu keeps the insertion failure visible separately from the listening status. From PowerShell, run the insertion tests and save a report:
+
+```powershell
+./scripts/test-live-insertion.ps1
+```
+
+For a real cross-app check, launch the current build, enable Live insertion, then run:
+
+```powershell
+./scripts/test-live-insertion.ps1 -Live -DevelopmentBuild -Seconds 40
+```
+
+Omit `-DevelopmentBuild` when testing the ad-hoc bundle.
+
+During the capture window, focus a disposable TextEdit document and use the SpeakAs shortcut to dictate a phrase. The runner prints the result for the last attempt in the window and saves the log in `dist/diagnostics/`. Exit codes are 0 for a verified replacement, 1 for a reported failure, and 2 if there is insufficient evidence. If macOS requires elevated access to its log stream, rerun with `-UseSudo`. Accessibility permission for SpeakAs itself is granted in System Settings.
+
+SpeakAs logs failure codes and state changes locally. It excludes transcripts, generated text, target document contents, and clipboard contents.
+
 ## Known limitations
 
 - Restarting recognition at pauses can lose or duplicate words near segment boundaries; the latest partial transcript is used instead of waiting indefinitely for a final result.
@@ -86,7 +131,7 @@ The following checks require interactive use, permissions, audio hardware, and l
 - The model can misinterpret a phrase or target the wrong item. A custom layout can omit details from the displayed text while the stored items remain available for later edits.
 - Accessibility does not provide atomic compare-and-swap. An external edit can theoretically occur between verification and writing.
 - Rich text, formatting preservation, secure fields, arbitrary web editors, app-specific adapters, and automatic clipboard pasting are unsupported.
-- The shortcut uses event monitors rather than a system-wide hot-key registration API, so conflicts are not detected.
+- SpeakAs registers its global shortcut at launch. If registration fails, the menu shows a shortcut error and Start listening remains available.
 - Sessions are memory-only. There is no persistence, installer, notarised release, or update mechanism.
 
 ## Apple API references

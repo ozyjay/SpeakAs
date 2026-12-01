@@ -18,20 +18,24 @@ The MVP objective is to keep capture effortless while producing useful structure
 - `Tests/SpeakAsTests/`: automated tests.
 - `Package.swift`: targets and deployment settings.
 - `Info.plist`: bundle and privacy metadata.
-- `scripts/build.sh`: release build, app assembly, and ad-hoc signing.
+- `scripts/build.sh`: app assembly and signing, with opt-in Apple Development signing for repeated live-insertion checks.
 - `README.md`: user workflow, verification status, and limitations.
 - `docs/ARCHITECTURE.md`: component boundaries and state flows.
 
 Keep small changes local. Extract cohesive types when adding unrelated state would make a file difficult to reason about.
 
+## Shell preference
+
+Prefer PowerShell (`pwsh`) for terminal commands, documentation examples, and shell snippets in responses. Label fenced shell examples `powershell`. Use PowerShell syntax for environment variables and call existing Bash scripts explicitly with `bash` from PowerShell.
+
 ## Build and validation
 
 Run the narrowest useful checks first:
 
-```sh
+```powershell
 swift build
 swift test
-./scripts/build.sh
+bash ./scripts/build.sh
 ```
 
 - Use typed input for revision checks before requiring microphone access.

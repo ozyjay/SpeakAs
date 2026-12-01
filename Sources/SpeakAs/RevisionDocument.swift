@@ -45,7 +45,8 @@ struct RevisionDocument: Equatable {
             switch edit {
             case .add(let kind, let text):
                 let text = try Self.itemText(text)
-                if draft.items.contains(where: { $0.kind == kind && $0.text == text }) { continue }
+                let key = Self.duplicateKey(text)
+                if draft.items.contains(where: { $0.kind == kind && Self.duplicateKey($0.text) == key }) { continue }
                 draft.items.append(RevisionItem(id: draft.nextID, kind: kind, text: text))
                 draft.nextID += 1
             case .update(let id, let text):
@@ -64,28 +65,37 @@ struct RevisionDocument: Equatable {
     }
 
     func renderBuiltIn(_ format: CaptureFormat) -> String {
+        let preferTasks = format == .outline || format == .tasks
+        let taskKeys = preferTasks ? Set(items.filter { $0.kind == .task }.map { Self.duplicateKey($0.text) }) : []
+        var seen = Set<String>()
+        let visible = items.filter { item in
+            let key = Self.duplicateKey(item.text)
+            if item.kind == .fact, taskKeys.contains(key) { return false }
+            return seen.insert(key).inserted
+        }
+
         switch format {
         case .bullets, .custom:
-            return items.map { "• \($0.text)" }.joined(separator: "\n")
+            return visible.map { "• \($0.text)" }.joined(separator: "\n")
         case .prose:
-            return items.map { item in
+            return visible.map { item in
                 guard let last = item.text.last, !".?!".contains(last) else { return item.text }
                 return item.text + "."
             }.joined(separator: " ")
         case .outline:
             return [
-                section("Notes", kind: .fact, prefix: "  • "),
-                section("Action items", kind: .task, prefix: "  • "),
+                section("Notes", items: visible, kind: .fact, prefix: "  • "),
+                section("Action items", items: visible, kind: .task, prefix: "  • "),
             ].compactMap { $0 }.joined(separator: "\n\n")
         case .tasks:
             return [
-                section("Action items", kind: .task, prefix: "[ ] "),
-                section("Notes", kind: .fact, prefix: "• "),
+                section("Action items", items: visible, kind: .task, prefix: "[ ] "),
+                section("Notes", items: visible, kind: .fact, prefix: "• "),
             ].compactMap { $0 }.joined(separator: "\n\n")
         }
     }
 
-    private func section(_ title: String, kind: RevisionItem.Kind, prefix: String) -> String? {
+    private func section(_ title: String, items: [RevisionItem], kind: RevisionItem.Kind, prefix: String) -> String? {
         let lines = items.filter { $0.kind == kind }.map { prefix + $0.text }
         return lines.isEmpty ? nil : ([title] + lines).joined(separator: "\n")
     }
@@ -102,5 +112,12 @@ struct RevisionDocument: Equatable {
         let text = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         guard !text.isEmpty else { throw RevisionError.invalidEdit }
         return text
+    }
+
+    private static func duplicateKey(_ text: String) -> String {
+        let lowercased = text.lowercased()
+        guard lowercased.hasSuffix("."), !lowercased.hasSuffix("..") else { return lowercased }
+        let withoutPeriod = String(lowercased.dropLast())
+        return withoutPeriod.isEmpty ? lowercased : withoutPeriod
     }
 }

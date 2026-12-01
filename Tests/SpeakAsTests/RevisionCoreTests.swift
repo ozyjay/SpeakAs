@@ -104,4 +104,31 @@ final class RevisionCoreTests: XCTestCase {
         XCTAssertEqual(document.renderBuiltIn(.outline), "Notes\n  • Support dark mode\n\nAction items\n  • Ask Priya to test offline mode by Tuesday")
         XCTAssertEqual(document.renderBuiltIn(.tasks), "Action items\n[ ] Ask Priya to test offline mode by Tuesday\n\nNotes\n• Support dark mode")
     }
+
+    func testRepeatedCookiesProduceOneLineWithoutRemovingDistinctItems() throws {
+        let initial = try RevisionDocument().applying([
+            .add(.task, "Buy light milk"),
+            .add(.task, "And some cookies as well"),
+        ])
+        let repeated = try initial.applying([.add(.task, "and some cookies as well.")])
+        XCTAssertEqual(repeated, initial)
+
+        let mixedKinds = try repeated.applying([
+            .add(.fact, "And some cookies as well."),
+            .add(.task, "Buy chocolate cookies"),
+        ])
+        XCTAssertEqual(mixedKinds.renderBuiltIn(.bullets), "• Buy light milk\n• And some cookies as well\n• Buy chocolate cookies")
+        XCTAssertEqual(mixedKinds.renderBuiltIn(.tasks), "Action items\n[ ] Buy light milk\n[ ] And some cookies as well\n[ ] Buy chocolate cookies")
+        XCTAssertTrue(mixedKinds.items.contains(initial.items[1]))
+    }
+
+    func testUpdateToIdenticalWordingKeepsBothIDsAndRendersOneLine() throws {
+        let initial = try RevisionDocument().applying([
+            .add(.fact, "Buy biscuits"),
+            .add(.fact, "Buy cookies"),
+        ])
+        let revised = try initial.applying([.update(id: 1, text: "Buy cookies")])
+        XCTAssertEqual(revised.items.map(\.id), [1, 2])
+        XCTAssertEqual(revised.renderBuiltIn(.bullets), "• Buy cookies")
+    }
 }

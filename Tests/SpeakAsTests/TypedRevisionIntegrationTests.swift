@@ -2,6 +2,22 @@ import XCTest
 @testable import SpeakAs
 
 final class TypedRevisionIntegrationTests: XCTestCase {
+    func testRepeatingTheCookiesRequestKeepsOneItem() async throws {
+        try XCTSkipUnless(
+            ProcessInfo.processInfo.environment["SPEAKAS_TEST_MODEL"] == "1",
+            "Set SPEAKAS_TEST_MODEL=1 to run the local typed revision test."
+        )
+        let bullets = try XCTUnwrap(RevisionPresentation(format: .bullets))
+        let first = try await RevisionEngine.revise(
+            RevisionSnapshot(), with: "Buy light milk and some cookies.", presentation: bullets
+        )
+        let revised = try await RevisionEngine.revise(
+            first, with: "And some cookies as well.", presentation: bullets
+        )
+        XCTAssertTrue(revised.output.lowercased().contains("light milk"))
+        XCTAssertEqual(revised.output.lowercased().split(separator: "\n").filter { $0.contains("cookies") }.count, 1)
+    }
+
     func testTypedCorrectionsAndExplicitRemoval() async throws {
         try XCTSkipUnless(
             ProcessInfo.processInfo.environment["SPEAKAS_TEST_MODEL"] == "1",
