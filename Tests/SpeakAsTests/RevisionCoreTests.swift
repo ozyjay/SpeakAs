@@ -113,6 +113,44 @@ final class RevisionCoreTests: XCTestCase {
         )
     }
 
+    func testExplicitReplacementTargetsAUniqueWholeWord() throws {
+        let document = try RevisionDocument().applying([
+            .add(.fact, "Launch Monday"),
+            .add(.fact, "Use blue for the scene"),
+            .add(.fact, "Publish the blueprint"),
+        ])
+        let evidence = RevisionEvidence("Move the launch to Wednesday and use green instead of blue.")
+        let change = try XCTUnwrap(evidence.explicitReplacements(in: document.items).first)
+        XCTAssertEqual(
+            try RevisionEngine.correction(change, in: document),
+            .update(id: 2, text: "Use green for the scene")
+        )
+        XCTAssertTrue(evidence.isReplacementEcho("Use green", of: change))
+        XCTAssertFalse(evidence.isReplacementEcho("Add a green border", of: change))
+
+        let ambiguous = try document.applying([.add(.fact, "Use blue for the banner")])
+        XCTAssertTrue(evidence.explicitReplacements(in: ambiguous.items).isEmpty)
+        XCTAssertTrue(RevisionEvidence("Use green instead of blue and yellow.")
+            .explicitReplacements(in: document.items).isEmpty)
+        let direct = RevisionEvidence("Replace blue with green.")
+        XCTAssertEqual(direct.explicitReplacements(in: document.items).first?.id, 2)
+    }
+
+    func testAssignmentVocabularyCannotGroundAnUnrelatedCorrection() {
+        let assignment = RevisionEvidence("One more thing, ask Priya, just test offline mode by Tuesday.")
+        XCTAssertFalse(assignment.supportsCorrection(
+            from: "Launch on Wednesday", to: "Test offline mode by Tuesday"
+        ))
+        XCTAssertFalse(assignment.supportsCorrection(from: "Launch on Wednesday", to: "Launch on Tuesday"))
+        XCTAssertFalse(RevisionEvidence("Test offline mode on Wednesday.").supportsCorrection(
+            from: "Launch on Wednesday", to: "Test offline mode on Wednesday"
+        ))
+        XCTAssertTrue(RevisionEvidence("Move the launch to Thursday.").supportsCorrection(
+            from: "Launch on Wednesday", to: "Launch on Thursday"
+        ))
+        XCTAssertTrue(RevisionEvidence("Green instead.").supportsCorrection(from: "Use blue", to: "Use green"))
+    }
+
     func testAnExplicitDaypartReplacesTheOldClockTime() throws {
         let document = try RevisionDocument().applying([
             .add(.task, "Meet the supplier by 10 am Monday after checking the quote."),

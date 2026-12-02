@@ -54,7 +54,9 @@ final class SpokenRevisionIntegrationTests: XCTestCase {
         ]
         var snapshot = RevisionSnapshot()
         var darkMode: RevisionItem?
+        var themeID: Int?
         for (index, phrase) in phrases.enumerated() {
+            let previous = snapshot
             snapshot = try await RevisionEngine.revise(snapshot, with: phrase, presentation: presentation)
             let words = normalised(snapshot.output)
             print("Revision checkpoint \(index + 1): \(snapshot.output)")
@@ -72,6 +74,22 @@ final class SpokenRevisionIntegrationTests: XCTestCase {
                     let text = normalised($0.text)
                     return text.contains("dark mode") && !text.contains("monday") && !text.contains("blue")
                 }, "Dark mode should be stored separately from the launch date and colour.")
+                themeID = try XCTUnwrap(snapshot.document.items.first {
+                    normalised($0.text).contains("blue")
+                }).id
+            }
+            if index == 1 {
+                XCTAssertTrue(snapshot.document.items.contains {
+                    $0.id == themeID && normalised($0.text).contains("green")
+                }, "The replacement should retain the theme item's ID.")
+            } else if index == 2 {
+                XCTAssertTrue(previous.document.items.allSatisfy { snapshot.document.items.contains($0) },
+                              "Adding Priya's assignment should preserve the existing document.")
+                let newItems = snapshot.document.items.filter { item in
+                    !previous.document.items.contains { $0.id == item.id }
+                }
+                XCTAssertEqual(newItems.count, 1)
+                XCTAssertEqual(newItems.first?.kind, .task)
             }
         }
     }

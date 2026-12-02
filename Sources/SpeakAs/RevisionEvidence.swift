@@ -24,12 +24,16 @@ struct RevisionEvidence {
         self.isEnglish = isEnglish
         var clauses: [Clause] = []
         for sentence in Self.sentences(in: transcript) {
-            let intent = Self.intent(of: sentence)
+            var inheritedIntent = Self.intent(of: sentence)
             for part in sentence.components(separatedBy: ", ") {
                 let partIntent = Self.intent(of: part)
+                // Dictation can put a comma between the assignee and the task.
+                if part.firstMatch(of: #/^(?:also |and )?(?:ask|assign)\b/#.ignoresCase()) != nil {
+                    inheritedIntent = .addition
+                }
                 clauses.append(Clause(
                     text: part,
-                    intent: isEnglish ? (partIntent == .unspecified ? intent : partIntent) : .unspecified
+                    intent: isEnglish ? (partIntent == .unspecified ? inheritedIntent : partIntent) : .unspecified
                 ))
             }
         }
@@ -49,10 +53,52 @@ struct RevisionEvidence {
         let proposed = Self.words(in: revised)
         let source = clauses.filter { $0.intent == .unspecified }
         let inserted = Set(proposed).subtracting(original)
+        let retainedContext = Set(original).intersection(proposed).contains { word in
+            word.contains(where: \.isLetter) && !Self.scheduleWords.contains(word)
+        }
+        // A full rewrite needs an explicit reference to the old value. A short
+        // instruction such as "Use blue" can also take "green instead".
+        let namesPreviousValue = !original.isEmpty && source.contains {
+            Set(original).isSubset(of: $0.words) && inserted.isSubset(of: $0.words)
+        }
+        let replacesShortChoice = old.wholeMatch(of: #/use [\p{L}\p{N}-]+[.!?]?/#.ignoresCase()) != nil &&
+            revised.wholeMatch(of: #/use [\p{L}\p{N}-]+[.!?]?/#.ignoresCase()) != nil &&
+            source.contains { Self.words(in: $0.text) == proposed + ["instead"] }
+        guard retainedContext || namesPreviousValue || replacesShortChoice else { return false }
         if inserted.isEmpty {
             return original != proposed && source.contains { Self.words(in: $0.text) == proposed }
         }
         return inserted.isSubset(of: source.reduce(into: Set<String>()) { $0.formUnion($1.words) })
+    }
+
+    func explicitReplacements(in items: [RevisionItem]) -> [ItemCorrection] {
+        guard isEnglish else { return [] }
+        let requests = clauses.filter { $0.intent == .unspecified }.flatMap { clause in
+            let choices = clause.text.matches(of: #/(?:^|\band )(?:please |let['’]s )?(?:use|choose|select) ([\p{L}\p{N}-]+) (?:instead of|rather than) ([\p{L}\p{N}-]+)(?=[.!?]?$| and (?:add|ask|assign|change|move|remove|replace|use|choose|select)\b)/#.ignoresCase())
+            let replacements = clause.text.matches(of: #/(?:^|\band )(?:please |let['’]s )?replace ([\p{L}\p{N}-]+) with ([\p{L}\p{N}-]+)(?=[.!?]?$| and (?:add|ask|assign|change|move|remove|replace|use|choose|select)\b)/#.ignoresCase())
+            return choices.map { (old: $0.2, new: $0.1) } + replacements.map { (old: $0.1, new: $0.2) }
+        }
+        return requests.compactMap { request in
+            let oldWord = NSRegularExpression.escapedPattern(for: String(request.old))
+            let pattern = "(?<![\\p{L}\\p{N}-])\(oldWord)(?![\\p{L}\\p{N}-])"
+            guard let token = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive) else { return nil }
+            let matches = items.flatMap { item in
+                token.matches(in: item.text, range: NSRange(item.text.startIndex..., in: item.text)).map {
+                    (item: item, range: $0.range)
+                }
+            }
+            guard matches.count == 1, let match = matches.first,
+                  let span = Range(match.range, in: match.item.text) else { return nil }
+            return ItemCorrection(
+                id: match.item.id, oldWords: String(match.item.text[span]), newWords: String(request.new)
+            )
+        }
+    }
+
+    func isReplacementEcho(_ text: String, of change: ItemCorrection) -> Bool {
+        let words = Self.words(in: text)
+        let newValue = Self.words(in: change.newWords)
+        return words == newValue || words == ["choose"] + newValue || words == ["select"] + newValue
     }
 
     func supportsAddition(_ text: String, alongside existing: [String]) -> Bool {
@@ -190,7 +236,7 @@ struct RevisionEvidence {
                       options: .regularExpression) != nil {
             return .removal
         }
-        if text.range(of: #"(?i)^\W*(?:also\b|(?:and\s+)?(?:add|include)\b|and\b.*\b(?:as well|too)\W*$)"#,
+        if text.range(of: #"(?i)^\W*(?:also\b|(?:and\s+)?(?:add|include|ask|assign)\b|and\b.*\b(?:as well|too)\W*$)"#,
                       options: .regularExpression) != nil {
             return .addition
         }
@@ -207,6 +253,11 @@ struct RevisionEvidence {
             "a", "an", "and", "are", "as", "at", "be", "by", "do", "for", "from", "in",
             "is", "it", "of", "on", "or", "should", "some", "that", "the", "their", "them", "they",
             "this", "to", "use", "was", "we", "will", "with",
+    ]
+
+    private static let scheduleWords: Set<String> = [
+        "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
+        "today", "tomorrow", "morning", "afternoon", "evening", "night", "am", "pm",
     ]
 
     private static func words(in text: String) -> [String] {

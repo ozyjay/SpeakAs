@@ -194,8 +194,15 @@ enum RevisionEngine {
             guard case let .remove(id) = edit else { return nil }
             return id
         })
+        let explicitGroups = Dictionary(grouping: evidence.explicitReplacements(in: document.items), by: \.id)
+        let explicit = document.items.compactMap { item -> ItemCorrection? in
+            guard let matches = explicitGroups[item.id], matches.count == 1 else { return nil }
+            return matches.first
+        }
+        let explicitIDs = Set(explicit.map(\.id))
         var appliedChanges: [ItemCorrection] = []
-        let corrections = response.corrections.compactMap { proposed -> RevisionEdit? in
+        let proposedChanges = explicit + response.corrections.filter { !explicitIDs.contains($0.id) }
+        let corrections = proposedChanges.compactMap { proposed -> RevisionEdit? in
             guard !removedIDs.contains(proposed.id),
                   let item = document.items.first(where: { $0.id == proposed.id }) else { return nil }
             let timedChange = proposed.completingDaypart(in: transcript, document: document)
@@ -211,6 +218,9 @@ enum RevisionEngine {
         var knownTexts = (document.items + afterCorrections.items).map(\.text)
         var additions: [RevisionEdit] = []
         for var point in response.newPoints where evidence.supportsAddition(point.text, alongside: knownTexts) {
+            guard !appliedChanges.contains(where: {
+                explicitIDs.contains($0.id) && evidence.isReplacementEcho(point.text, of: $0)
+            }) else { continue }
             guard !appliedChanges.contains(where: {
                 evidence.repeatsHandover(point.text, change: $0, in: document) ||
                     evidence.repeatsDeadline(point.text, change: $0, in: afterCorrections) ||

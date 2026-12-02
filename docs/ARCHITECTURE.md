@@ -52,6 +52,8 @@ For a new document, shorter dictation uses guided extraction. For three or more 
 
 Short English extracts can also join a requirement to the point it qualifies. A quantity-only correction can keep the original specification intact. When a correction names a weekday and a part of the day, the engine can replace a stale clock time along with the weekday. Additions that merely repeat an applied quantity, handover or deadline correction are dropped. A temporal follow-up can name the subject from the preceding clause when a single stored item corroborates it.
 
+An explicit English substitution such as “use green instead of blue” can replace a single value in place when the old value identifies one item and one span. Other corrections require wording that connects the proposal to the existing item. Assignment clauses are treated as evidence for additions, which protects existing items from unrelated changes.
+
 `RevisionDocument` applies the batch to a copy and rejects unknown IDs, duplicate targets, and empty item text. Unaddressed items retain their ID, kind, and text. Built-in layouts render matching text once across item IDs and prefer checklist entries over identical notes in grouped layouts. Custom layouts use a second local model request whose output is only used for presentation.
 
 The worker commits the new items and rendered text together and records the previous snapshot for Undo. On failure, it leaves the snapshot intact, returns the phrase to the front of the queue, and offers Retry or Clear.
