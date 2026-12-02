@@ -25,8 +25,10 @@ struct RevisionEvidence {
         var clauses: [Clause] = []
         for sentence in Self.sentences(in: transcript) {
             var inheritedIntent = Self.intent(of: sentence)
+            let startsWithCorrection = sentence.firstMatch(of: #/^(?:actually|correction)\b/#.ignoresCase()) != nil
             for part in sentence.components(separatedBy: ", ") {
-                let partIntent = Self.intent(of: part)
+                let partIntent: Clause.Intent = !startsWithCorrection && Self.isStandalonePurchase(part)
+                    ? .addition : Self.intent(of: part)
                 // Dictation can put a comma between the assignee and the task.
                 if part.firstMatch(of: #/^(?:also |and )?(?:ask|assign)\b/#.ignoresCase()) != nil {
                     inheritedIntent = .addition
@@ -48,13 +50,31 @@ struct RevisionEvidence {
         }
     }
 
+    static func removingInformationalQuestions(from transcript: String) -> String {
+        let sentences = sentences(in: transcript)
+        let editable = sentences.filter {
+            $0.firstMatch(of: #/^(?:(?:what|where|when|who) (?:happened|is|are|was|were|did|do|does|will|should)|why (?:did|do|does|is|are)|(?:did|have) we)\b/#.ignoresCase()) == nil
+        }
+        return editable.count == sentences.count ? transcript : editable.joined(separator: " ")
+    }
+
+    func standalonePurchase(matching proposed: String) -> String? {
+        guard isEnglish else { return nil }
+        return clauses.first { clause in
+            clause.intent == .addition &&
+                Self.isStandalonePurchase(clause.text) &&
+                Self.words(in: clause.text) == Self.words(in: proposed)
+        }?.text
+    }
+
     func supportsCorrection(from old: String, to revised: String) -> Bool {
         let original = Self.words(in: old)
         let proposed = Self.words(in: revised)
         let source = clauses.filter { $0.intent == .unspecified }
         let inserted = Set(proposed).subtracting(original)
         let retainedContext = Set(original).intersection(proposed).contains { word in
-            word.contains(where: \.isLetter) && !Self.scheduleWords.contains(word)
+            word.contains(where: \.isLetter) && !Self.scheduleWords.contains(word) &&
+                !Self.purchaseVerbs.contains(word)
         }
         // A full rewrite needs an explicit reference to the old value. A short
         // instruction such as "Use blue" can also take "green instead".
@@ -247,6 +267,14 @@ struct RevisionEvidence {
             return .confirmation
         }
         return .unspecified
+    }
+
+    private static let purchaseVerbs: Set<String> = ["buy", "order", "purchase"]
+
+    private static func isStandalonePurchase(_ text: String) -> Bool {
+        guard let verb = text.firstMatch(of: #/^(?:please )?([\p{L}]+)\s+/#.ignoresCase())?.1,
+              purchaseVerbs.contains(verb.lowercased()) else { return false }
+        return text.firstMatch(of: #/\b(?:instead|rather than|replace|change|switch)\b/#.ignoresCase()) == nil
     }
 
     private static let commonWords: Set<String> = [

@@ -2,6 +2,33 @@ import XCTest
 @testable import SpeakAs
 
 final class TypedRevisionIntegrationTests: XCTestCase {
+    func testLiveShoppingListCorrectionSurvivesAdditionAndQuestion() async throws {
+        try XCTSkipUnless(
+            ProcessInfo.processInfo.environment["SPEAKAS_TEST_MODEL"] == "1",
+            "Set SPEAKAS_TEST_MODEL=1 to replay the live dictation transcript."
+        )
+        let bullets = try XCTUnwrap(RevisionPresentation(format: .bullets))
+        // These are the four segment boundaries from the 2 December live test.
+        let initial = try await RevisionEngine.revise(RevisionSnapshot(), with: "Buy some milk", presentation: bullets)
+        let originalMilk = try XCTUnwrap(initial.document.items.first { $0.text.localizedCaseInsensitiveContains("milk") })
+        XCTAssertEqual(initial.document.items.count, 1)
+
+        let corrected = try await RevisionEngine.revise(initial, with: "Actually make that light milk", presentation: bullets)
+        let milk = try XCTUnwrap(corrected.document.items.first { $0.id == originalMilk.id })
+        XCTAssertTrue(milk.text.localizedCaseInsensitiveContains("light milk"), corrected.output)
+        XCTAssertEqual(corrected.document.items.count, 1, corrected.output)
+
+        let shopping = try await RevisionEngine.revise(corrected, with: "Buy some chocolate", presentation: bullets)
+        XCTAssertTrue(shopping.document.items.contains(milk), shopping.output)
+        XCTAssertEqual(shopping.document.items.count, 2, shopping.output)
+        XCTAssertEqual(shopping.document.items.filter {
+            $0.id != milk.id && $0.text.localizedCaseInsensitiveContains("chocolate")
+        }.count, 1, shopping.output)
+
+        let afterQuestion = try await RevisionEngine.revise(shopping, with: "What happened to the milk", presentation: bullets)
+        XCTAssertEqual(afterQuestion, shopping, afterQuestion.output)
+    }
+
     func testRepeatingTheCookiesRequestKeepsOneItem() async throws {
         try XCTSkipUnless(
             ProcessInfo.processInfo.environment["SPEAKAS_TEST_MODEL"] == "1",

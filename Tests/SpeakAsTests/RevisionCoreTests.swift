@@ -151,6 +151,25 @@ final class RevisionCoreTests: XCTestCase {
         XCTAssertTrue(RevisionEvidence("Green instead.").supportsCorrection(from: "Use blue", to: "Use green"))
     }
 
+    func testStandalonePurchaseIsEvidenceForAnAddition() {
+        let purchase = RevisionEvidence("Purchase some tea")
+        XCTAssertFalse(purchase.supportsCorrection(from: "Purchase coffee", to: "Purchase tea"))
+        XCTAssertEqual(purchase.standalonePurchase(matching: "Purchase tea"), "Purchase some tea")
+        XCTAssertNil(purchase.standalonePurchase(matching: "Purchase tea for Taylor"))
+        XCTAssertNil(RevisionEvidence("Actually, purchase tea instead").standalonePurchase(matching: "Purchase tea"))
+        XCTAssertTrue(RevisionEvidence("Actually make that herbal tea").supportsCorrection(
+            from: "Purchase tea", to: "Purchase herbal tea"
+        ))
+    }
+
+    func testInformationalQuestionsLeaveEditRequestsInTheInput() {
+        XCTAssertEqual(RevisionEvidence.removingInformationalQuestions(from: "What happened to the tea"), "")
+        XCTAssertEqual(RevisionEvidence.removingInformationalQuestions(from: "Can you add tea?"), "Can you add tea?")
+        XCTAssertEqual(
+            RevisionEvidence.removingInformationalQuestions(from: "What is on the list? Add tea."), "Add tea."
+        )
+    }
+
     func testAnExplicitDaypartReplacesTheOldClockTime() throws {
         let document = try RevisionDocument().applying([
             .add(.task, "Meet the supplier by 10 am Monday after checking the quote."),

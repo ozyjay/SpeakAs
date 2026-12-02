@@ -56,6 +56,8 @@ Short English extracts can also join a requirement to the point it qualifies. A 
 
 An explicit English substitution such as “use green instead of blue” can replace a single value in place when the old value identifies one item and one span. Other corrections require wording that connects the proposal to the existing item. Assignment clauses are treated as evidence for additions, which protects existing items from unrelated changes.
 
+Standalone purchase requests can add an item even if the model proposed overwriting an earlier purchase. A shared purchase verb alone cannot establish the correction target. Recognised informational questions are omitted from revision input, while edit requests phrased as questions still go through revision.
+
 `RevisionDocument` applies the batch to a copy and rejects unknown IDs, duplicate targets, and empty item text. Unaddressed items retain their ID, kind, and text. Built-in layouts render matching text once across item IDs and prefer checklist entries over identical notes in grouped layouts. Custom layouts use a second local model request whose output is only used for presentation.
 
 The worker commits the new items and rendered text together and records the previous snapshot for Undo. On failure, it leaves the snapshot intact, returns the phrase to the front of the queue, and offers Retry or Clear.

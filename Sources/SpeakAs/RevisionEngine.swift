@@ -133,9 +133,11 @@ enum RevisionEngine {
         with phrase: String,
         presentation: RevisionPresentation
     ) async throws -> RevisionSnapshot {
+        let editablePhrase = RevisionEvidence.removingInformationalQuestions(from: phrase)
+        guard !editablePhrase.isEmpty else { return previous }
         let model = SystemLanguageModel.default
         guard case .available = model.availability else { throw RevisionError.modelUnavailable }
-        let edits = try await proposeEdits(to: previous.document, phrase: phrase, model: model)
+        let edits = try await proposeEdits(to: previous.document, phrase: editablePhrase, model: model)
         let document = try previous.document.applying(edits)
         if document == previous.document, presentation == previous.presentation { return previous }
 
@@ -201,6 +203,7 @@ enum RevisionEngine {
         }
         let explicitIDs = Set(explicit.map(\.id))
         var appliedChanges: [ItemCorrection] = []
+        var recoveredPurchases: [DictatedPoint] = []
         let proposedChanges = explicit + response.corrections.filter { !explicitIDs.contains($0.id) }
         let corrections = proposedChanges.compactMap { proposed -> RevisionEdit? in
             guard !removedIDs.contains(proposed.id),
@@ -208,8 +211,13 @@ enum RevisionEngine {
             let timedChange = proposed.completingDaypart(in: transcript, document: document)
             let change = evidence.narrowingQuantityCorrection(timedChange, in: item)
             guard let edit = try? correction(change, in: document),
-                  case let .update(_, revised) = edit,
-                  evidence.supportsCorrection(from: item.text, to: revised) else { return nil }
+                  case let .update(_, revised) = edit else { return nil }
+            guard evidence.supportsCorrection(from: item.text, to: revised) else {
+                if let purchase = evidence.standalonePurchase(matching: revised) {
+                    recoveredPurchases.append(DictatedPoint(category: .action, text: purchase))
+                }
+                return nil
+            }
             appliedChanges.append(change)
             return edit
         }
@@ -217,7 +225,8 @@ enum RevisionEngine {
         let afterCorrections = try document.applying(removals + corrections)
         var knownTexts = (document.items + afterCorrections.items).map(\.text)
         var additions: [RevisionEdit] = []
-        for var point in response.newPoints where evidence.supportsAddition(point.text, alongside: knownTexts) {
+        for var point in response.newPoints + recoveredPurchases
+        where evidence.supportsAddition(point.text, alongside: knownTexts) {
             guard !appliedChanges.contains(where: {
                 explicitIDs.contains($0.id) && evidence.isReplacementEcho(point.text, of: $0)
             }) else { continue }
