@@ -15,16 +15,19 @@ struct DictatedPoint {
     @Guide(description: "A complete standalone point with all the details that belong to it.")
     var text: String
 
-    var edit: RevisionEdit {
-        let isAssignment = text.range(
+    var isExplicitAssignment: Bool {
+        text.range(
             of: #"^(?:[Aa]sk\b|[Aa]ction item\b|[\p{Lu}][\p{L}'’-]*(?: [\p{Lu}][\p{L}'’-]*)? should\b)"#,
             options: .regularExpression
         ) != nil
+    }
+
+    var edit: RevisionEdit {
         let isPolicyOrPlan = text.range(
             of: #"(?i)^(?:we(?:'ll|’ll| will)\b|[^,.;:]+\b(?:remains?|must be)\b)"#,
             options: .regularExpression
         ) != nil
-        return .add(isAssignment || (category == .action && !isPolicyOrPlan) ? .task : .fact, text)
+        return .add(isExplicitAssignment || (category == .action && !isPolicyOrPlan) ? .task : .fact, text)
     }
 }
 
@@ -46,6 +49,43 @@ struct ItemCorrection {
     var oldWords: String
     @Guide(description: "The new words that fit in the same place.")
     var newWords: String
+
+    func completingDaypart(in transcript: String, document: RevisionDocument) -> Self {
+        let weekday = #/(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)/#
+        let clock = #/[0-9]{1,2}(?::[0-9]{2})? ?(?:am|pm)/#
+        let stated = transcript.matches(of: #/\b((?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)) (?:morning|afternoon|evening|night)\b/#.ignoresCase())
+        guard stated.count == 1, let daypart = stated.first,
+              transcript.firstMatch(of: clock.ignoresCase()) == nil,
+              transcript.firstMatch(of: #/\b(?:same (?:start )?time|keep (?:the |its )?(?:start )?time)\b/#.ignoresCase()) == nil,
+              let item = document.items.first(where: { $0.id == id }),
+              let oldDay = oldWords.firstMatch(of: weekday.ignoresCase()),
+              let newDay = newWords.firstMatch(of: weekday.ignoresCase()),
+              newDay.0.caseInsensitiveCompare(daypart.1) == .orderedSame,
+              let oldRange = item.text.range(of: oldWords, options: .literal)
+        else { return self }
+
+        let weekdayPattern = #"(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)"#
+        let clockPattern = #"[0-9]{1,2}(?::[0-9]{2})? ?(?:am|pm)"#
+        let deadlinePattern = "\\b(?:\(clockPattern) \(weekdayPattern)|\(weekdayPattern)(?: at)? \(clockPattern))\\b"
+        guard let timedDeadline = try? Regex(deadlinePattern).ignoresCase() else { return self }
+        let oldDeadline = item.text.matches(of: timedDeadline)
+            .filter { $0.range.overlaps(oldRange) && item.text[$0.range].localizedCaseInsensitiveContains(oldDay.0) }
+        guard oldDeadline.count == 1, let deadline = oldDeadline.first else { return self }
+
+        var completed = self
+        let expandedStart = min(oldRange.lowerBound, deadline.range.lowerBound)
+        let expandedEnd = max(oldRange.upperBound, deadline.range.upperBound)
+        completed.oldWords = String(item.text[expandedStart..<expandedEnd])
+        let completeDaypart = newWords.range(
+            of: daypart.0, options: .caseInsensitive, range: newDay.range.lowerBound..<newWords.endIndex
+        )
+        let dayRange = completeDaypart ?? newDay.range
+        let suppliedClock = newWords.matches(of: timedDeadline).first { $0.range.overlaps(dayRange) }?.range
+        let start = min(dayRange.lowerBound, suppliedClock?.lowerBound ?? dayRange.lowerBound)
+        let end = max(dayRange.upperBound, suppliedClock?.upperBound ?? dayRange.upperBound)
+        completed.newWords = newWords.replacingCharacters(in: start..<end, with: daypart.0)
+        return completed
+    }
 }
 
 @Generable
@@ -136,7 +176,7 @@ enum RevisionEngine {
                 to: "Extract all the points from this dictation:\n\(transcript)",
                 generating: ExtractedDictation.self, options: options
             ).content
-            return draft.points.map(\.edit)
+            return joinedPoints(draft.points, segments: segments).map(\.edit)
         }
 
         let session = LanguageModelSession(model: model, instructions: correctionInstructions + "\n" + pointInstructions)
@@ -154,23 +194,53 @@ enum RevisionEngine {
             guard case let .remove(id) = edit else { return nil }
             return id
         })
-        let corrections = response.corrections.compactMap { change -> RevisionEdit? in
-            guard !removedIDs.contains(change.id),
-                  let item = document.items.first(where: { $0.id == change.id }),
-                  let edit = try? correction(change, in: document),
+        var appliedChanges: [ItemCorrection] = []
+        let corrections = response.corrections.compactMap { proposed -> RevisionEdit? in
+            guard !removedIDs.contains(proposed.id),
+                  let item = document.items.first(where: { $0.id == proposed.id }) else { return nil }
+            let timedChange = proposed.completingDaypart(in: transcript, document: document)
+            let change = evidence.narrowingQuantityCorrection(timedChange, in: item)
+            guard let edit = try? correction(change, in: document),
                   case let .update(_, revised) = edit,
                   evidence.supportsCorrection(from: item.text, to: revised) else { return nil }
+            appliedChanges.append(change)
             return edit
         }
 
         let afterCorrections = try document.applying(removals + corrections)
         var knownTexts = (document.items + afterCorrections.items).map(\.text)
         var additions: [RevisionEdit] = []
-        for point in response.newPoints where evidence.supportsAddition(point.text, alongside: knownTexts) {
+        for var point in response.newPoints where evidence.supportsAddition(point.text, alongside: knownTexts) {
+            guard !appliedChanges.contains(where: {
+                evidence.repeatsHandover(point.text, change: $0, in: document) ||
+                    evidence.repeatsDeadline(point.text, change: $0, in: afterCorrections) ||
+                    evidence.repeatsQuantityCorrection(point.text, change: $0, in: afterCorrections)
+            })
+            else { continue }
+            point.text = evidence.resolvingSubject(in: point.text, against: afterCorrections.items)
             additions.append(point.edit)
             knownTexts.append(point.text)
         }
         return removals + corrections + additions
+    }
+
+    private static func joinedPoints(_ draft: [DictatedPoint], segments: DictationSegments) -> [DictatedPoint] {
+        guard segments.isEnglish else { return draft }
+        var joined: [DictatedPoint] = []
+        for point in draft {
+            if let previous = joined.last, !point.isExplicitAssignment,
+               DictationSegments.isContinuation(point.text, of: previous.text) {
+                let last = joined.count - 1
+                let separator = previous.text.last.map { ".!?".contains($0) } == true ? " " : ". "
+                joined[last].text += separator + point.text
+                if !previous.isExplicitAssignment, DictationSegments.procurementQuantity(in: previous.text) != nil {
+                    joined[last].category = .note
+                }
+            } else {
+                joined.append(point)
+            }
+        }
+        return joined
     }
 
     private static func numbered(_ lines: [String]) -> String {

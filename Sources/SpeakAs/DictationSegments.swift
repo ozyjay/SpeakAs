@@ -29,16 +29,36 @@ struct DictationSegments {
         return points
     }
 
-    private static func isContinuation(_ text: String, of previous: String) -> Bool {
+    static func isContinuation(_ text: String, of previous: String) -> Bool {
         if text.range(
             of: #"(?i)^(?:include\b|only (?:if|after|when)\b|(?:it|they) (?:needs?|must have)\b)|\bneeds? it\b"#,
             options: .regularExpression
         ) != nil {
             return true
         }
-        let subjectPattern = #"(?i)^the \w+ (?=needs? to (?:show|include|contain)\b)"#
+        let subjectPattern = #"(?i)^the \w+ (?=needs?\b)"#
         guard let subject = text.range(of: subjectPattern, options: .regularExpression) else { return false }
         let noun = text[subject].split(separator: " ")[1]
-        return previous.localizedCaseInsensitiveContains(noun)
+        return previous.range(of: "\\b\(NSRegularExpression.escapedPattern(for: String(noun)))\\b",
+                              options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
+    static func procurementQuantity(in text: String) -> Substring? {
+        guard let firstWord = text.firstMatch(of: #/^(?:order|purchase|buy|source|stock|supply) ([\p{L}\p{N}]+)\b/#.ignoresCase())?.1
+        else { return nil }
+        let remainder = text[firstWord.endIndex...]
+        let nextWord = remainder.split(whereSeparator: \.isWhitespace).first
+        guard isQuantity(firstWord), !remainder.hasPrefix("-"),
+              nextWord.map({ !isQuantity($0) }) ?? true else { return nil }
+        return firstWord
+    }
+
+    static func isQuantity(_ word: Substring) -> Bool {
+        guard !word.isEmpty, word.allSatisfy({ $0.isLetter || $0.isNumber }) else { return false }
+        if Int(word) != nil { return true }
+        let numbers = NumberFormatter()
+        numbers.locale = Locale(identifier: "en_AU")
+        numbers.numberStyle = .spellOut
+        return numbers.number(from: String(word).lowercased()) != nil
     }
 }

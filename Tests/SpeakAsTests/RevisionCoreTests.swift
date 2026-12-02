@@ -113,6 +113,66 @@ final class RevisionCoreTests: XCTestCase {
         )
     }
 
+    func testAnExplicitDaypartReplacesTheOldClockTime() throws {
+        let document = try RevisionDocument().applying([
+            .add(.task, "Meet the supplier by 10 am Monday after checking the quote."),
+        ])
+        let change = ItemCorrection(id: 1, oldWords: "Monday", newWords: "Thursday")
+        XCTAssertEqual(
+            try RevisionEngine.correction(
+                change.completingDaypart(in: "Move the supplier meeting to Thursday evening.", document: document),
+                in: document
+            ),
+            .update(id: 1, text: "Meet the supplier by Thursday evening after checking the quote.")
+        )
+        XCTAssertEqual(
+            try RevisionEngine.correction(
+                change.completingDaypart(in: "Move the supplier meeting to Thursday at the same time.", document: document),
+                in: document
+            ),
+            .update(id: 1, text: "Meet the supplier by 10 am Thursday after checking the quote.")
+        )
+    }
+
+    func testSubjectResolutionRequiresACorroboratedSubject() {
+        let evidence = RevisionEvidence("The kiosk usually opens at nine. On Fridays it opens at noon.")
+        let draft = "On Fridays it opens at noon."
+        let kiosk = RevisionItem(id: 1, kind: .fact, text: "The kiosk opens at 9 am on weekdays.")
+        let alternate = RevisionItem(id: 2, kind: .fact, text: "The kiosk storage room opens at seven.")
+        XCTAssertEqual(evidence.resolvingSubject(in: draft, against: [kiosk]), "On Fridays the kiosk opens at noon.")
+        XCTAssertEqual(evidence.resolvingSubject(in: draft, against: [kiosk, alternate]), draft)
+        XCTAssertEqual(evidence.resolvingSubject(in: draft, against: []), draft)
+    }
+
+    func testHandoverEchoDoesNotSuppressASeparateAssignment() throws {
+        let document = try RevisionDocument().applying([
+            .add(.task, "Lena should review the venue booking on Friday."),
+        ])
+        let change = ItemCorrection(id: 1, oldWords: "Lena", newWords: "Sam")
+        let handover = "Sam is taking over the venue booking from Lena."
+        let assignment = "Ask Sam to notify the venue."
+        let evidence = RevisionEvidence(handover + " " + assignment)
+        XCTAssertTrue(evidence.repeatsHandover(handover, change: change, in: document))
+        XCTAssertFalse(evidence.repeatsHandover(assignment, change: change, in: document))
+        XCTAssertFalse(evidence.repeatsHandover(handover + " " + assignment, change: change, in: document))
+    }
+
+    func testQuantityOnlyCorrectionKeepsTheExistingSpecification() throws {
+        let original = "Order sixteen blue chairs for the Canberra store. Fit rubber feet to prevent scratches."
+        let document = try RevisionDocument().applying([.add(.fact, original)])
+        let change = ItemCorrection(id: 1, oldWords: original, newWords: "Order eighteen blue chairs for Canberra.")
+        let evidence = RevisionEvidence("Make the blue chair order eighteen for Canberra, with the same feet.")
+        let revised = try RevisionEngine.correction(
+            evidence.narrowingQuantityCorrection(change, in: document.items[0]), in: document
+        )
+        XCTAssertEqual(revised, .update(id: 1, text: original.replacingOccurrences(of: "sixteen", with: "eighteen")))
+
+        let differentLocation = RevisionEvidence("Make the blue chair order eighteen for Hobart, with the same feet.")
+        let wideChange = differentLocation.narrowingQuantityCorrection(change, in: document.items[0])
+        XCTAssertEqual(wideChange.oldWords, original)
+        XCTAssertNil(DictationSegments.procurementQuantity(in: "Order twenty-five chairs."))
+    }
+
     func testLongDictationKeepsReasonsAndAttachmentsWithTheRelevantPoint() {
         let segments = DictationSegments("""
         Okay, use the back stairs because the lift is under maintenance.

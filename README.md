@@ -44,7 +44,7 @@ The signed build goes to `dist/development/SpeakAs.app`. If Keychain has multipl
 
 Run `bash ./scripts/smoke-test-model.sh` to check typed dictation with the on-device Apple Intelligence model. The suite includes 23 complex scenarios covering long phrases, multi-turn revisions, explicit removal and repeated details. To try them in the app, paste each turn into the typed field as a single line. [Typed dictation scenarios](Tests/SpeakAsTests/TypedDictationScenarios.swift)
 
-When you start a document with a longer English dictation, SpeakAs keeps whole sentences and attaches clearly signalled follow-up details to their bullets. Corrections to existing items use targeted replacements to preserve surrounding details.
+When you start a document with a longer English dictation, SpeakAs keeps whole sentences and attaches clearly signalled follow-up details to their bullets. Corrections to existing items use targeted replacements to preserve surrounding details. For example, changing a deadline from Tuesday at 3 pm to Wednesday afternoon can replace the old time as well as the day.
 
 Follow the [audio fixture guide](Tests/Fixtures/spoken-revision.md) to replay a recording.
 

@@ -98,7 +98,8 @@ extension TypedDictationScenario {
                  excludes: ["12|twelve"])
         ), .init(
             "Make the insulated crate order thirty for Adelaide, with the same lid and delivery requirements.",
-            .update("insulated crates", requires: ["30|thirty", "adelaide", "reusable lids", "weekly deliveries"], excludes: ["12|twelve", "20|twenty"])
+            .update("insulated crates", requires: ["30|thirty", "adelaide depot", "reusable lids", "weekly deliveries"],
+                    excludes: ["12|twelve", "20|twenty"])
         )),
         .init("Another event on the same day stays put", seed: [
             .add(.fact, "The Brisbane induction is on Monday at 9 am in the training room."),
@@ -121,7 +122,8 @@ extension TypedDictationScenario {
             .update("courier manifest", requires: ["mara", "3 pm|three pm", "tuesday", "warehouse", "carton counts"], excludes: ["dev"])
         ), .init(
             "Actually, the courier manifest needs to go out Wednesday afternoon.",
-            .update("courier manifest", requires: ["mara", "wednesday afternoon", "warehouse", "carton counts"], excludes: ["tuesday"])
+            .update("courier manifest", requires: ["mara", "wednesday afternoon", "warehouse", "carton counts"],
+                    excludes: ["tuesday", "3 pm|three pm"])
         )),
         .init("A correction and new task in the same turn", seed: [
             .add(.fact, "The pilot starts with 25 accounts in Queensland and lasts two weeks."),
