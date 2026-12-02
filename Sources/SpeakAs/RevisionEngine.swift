@@ -14,7 +14,7 @@ struct ProposedEdit {
     var operation: ProposedOperation
     @Guide(description: "Existing item ID for update or remove. Use 0 when adding.")
     var itemID: Int
-    @Guide(description: "One standalone fact or task. For update, state the resulting detail with no old value or correction language. For remove, quote the words requesting removal.")
+    @Guide(description: "One complete, standalone fact or task, with its related details. For update, copy the existing text and change only what the speaker corrected. For remove, quote the words requesting removal.")
     var text: String
 
     func validated(for phrase: String) throws -> RevisionEdit {
@@ -37,31 +37,42 @@ struct ProposedEdit {
 
 @Generable
 struct ProposedEdits {
-    @Guide(description: "Only edits for the new phrase, one independent detail per edit.")
+    @Guide(description: "Only edits for the new phrase, one complete decision, requirement, or task per edit.")
     var edits: [ProposedEdit]
 }
 
 enum RevisionEngine {
     private static let editingInstructions = """
-    Convert each dictated phrase into a list of edits to a document. Process each independent detail separately.
-    Text for one edit should contain only one decision, requirement, or task. Split combined sentences and lists.
-    A task can include its stated owner and deadline. Preserve meaning and tense. Omit conversational filler.
+    Convert the new phrase into edits. Separate independent decisions, requirements, and tasks into individual
+    edits, even when dictated in the same sentence. Each edit's text will be shown directly to the user.
+    Write out the full point with its stated owner, deadline, quantities, conditions, exceptions, and reasons.
+    Attach supporting details to the point they describe, including details given in a later sentence.
+    Omit filler and keep the original meaning and tense.
+    """
 
-    For an empty document and the phrase "Open the shop at nine, use red signage, and offer free delivery":
+    private static let additionInstructions = """
+    The document is empty. Use only addFact and addTask.
+
+    Example phrase:
+    "Open the shop at nine, use red signage, and ask Sam to print 50 flyers by Friday. Sam needs Jo's approval before printing."
+    Example edits:
     addFact (0): Open the shop at nine
     addFact (0): Use red signage
-    addFact (0): Offer free delivery
+    addTask (0): Ask Sam to print 50 flyers by Friday after Jo approves them
+    """
 
-    For items 1 "Open the shop at nine", 2 "Use red signage", 3 "Offer free delivery",
-    and the phrase "Actually open at ten, and use yellow instead of red. Ask Sam to print flyers by Friday":
-    update (1): Open the shop at ten
+    private static let revisionInstructions = """
+    Use addFact and addTask for new points. Update the existing ID for a correction.
+    Use the existing item's wording and change only the part the
+    speaker corrected. Keep the other details and omit old values and correction wording. Leave restated and
+    unmentioned items alone. Remove only when explicitly requested and quote that request in the removal edit.
+
+    Example existing items: 1 "Open the shop at nine", 2 "Use red signage",
+    3 "Offer free delivery within five kilometres on orders over $80".
+    Example phrase: "Open the shop at nine as planned, but make the delivery minimum $100 and use yellow instead of red."
+    Example edits:
+    update (3): Offer free delivery within five kilometres on orders over $100
     update (2): Use yellow signage
-    addTask (0): Ask Sam to print flyers by Friday
-
-    Existing items with no edit automatically stay as they are. For an update, keep the item's original wording
-    and replace the changed detail. Store the resulting decision: "Use yellow signage", with no mention of red
-    or phrases such as "instead of" or "change to". Skip repeated details. Remove an item only when the speaker
-    clearly asks to drop it, and quote the removal request as evidence. Do not invent content.
     """
 
     static func revise(
@@ -71,16 +82,18 @@ enum RevisionEngine {
     ) async throws -> RevisionSnapshot {
         let model = SystemLanguageModel.default
         guard case .available = model.availability else { throw RevisionError.modelUnavailable }
-        let session = LanguageModelSession(model: model, instructions: editingInstructions)
+        let isEmpty = previous.document.items.isEmpty
+        let instructions = isEmpty ? additionInstructions : revisionInstructions
+        let session = LanguageModelSession(model: model, instructions: editingInstructions + "\n\n" + instructions)
         let prompt = """
         Existing items (ID, kind, text):
-        \(previous.document.items.isEmpty ? "(none)" : previous.document.modelInput)
+        \(isEmpty ? "(none)" : previous.document.modelInput)
 
         New phrase:
         \(phrase)
 
-        Propose only the edits. Split independent details. For updates, keep the existing item's context
-        and replace the old value with the new one. Leave out superseded values and revision wording.
+        Return one edit per independent point that changes the document. Keep all details stated for that point.
+        Use only the actual phrase and existing items. Return an empty list if nothing changes.
         """
         let proposal = try await session.respond(
             to: prompt, generating: ProposedEdits.self, options: GenerationOptions(temperature: 0.1)

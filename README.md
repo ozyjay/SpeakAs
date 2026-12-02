@@ -42,7 +42,9 @@ pwsh -NoProfile -Command {
 
 The signed build goes to `dist/development/SpeakAs.app`. If Keychain has multiple matching identities, use the exact identity name or certificate hash shown by `security find-identity -v -p codesigning`. Quit the previous copy of SpeakAs before opening the signed build. Grant the signed build access once in **System Settings → Privacy & Security → Device Control and Data Access** (labelled **Accessibility** on some macOS versions). Keep using the same bundle ID, signing identity and app path for subsequent tests.
 
-Run `bash scripts/smoke-test-model.sh` for an on-device typed revision check, or follow the [audio fixture guide](Tests/Fixtures/spoken-revision.md) to replay a recording.
+Run `bash ./scripts/smoke-test-model.sh` to check typed dictation with the on-device Apple Intelligence model. The suite includes 23 complex scenarios covering long phrases, multi-turn revisions, explicit removal and repeated details. To try them in the app, paste each turn into the typed field as a single line. [Typed dictation scenarios](Tests/SpeakAsTests/TypedDictationScenarios.swift)
+
+Follow the [audio fixture guide](Tests/Fixtures/spoken-revision.md) to replay a recording.
 
 Run `swift test --filter LiveInsertionTests` for the insertion safety tests. They use in-memory targets and need no Accessibility permissions.
 
@@ -83,7 +85,7 @@ See [Architecture](docs/ARCHITECTURE.md) for component and state-flow details.
 Verified locally on 1 December 2026 with Apple Swift 6.4.2 and the macOS 27.2 SDK:
 
 - Debug compilation with `swift build`.
-- Twenty-four unit tests cover revision, the shortcut, and live insertion, including duplicate items, UTF-16 ranges, lost focus, external edits, setter failures, local Undo, and clipboard fallback. Four opt-in integration tests exercise typed revisions, custom formatting, and recorded speech with the local model.
+- Twenty-four unit tests cover revision, the shortcut, and live insertion, including duplicate items, UTF-16 ranges, lost focus, external edits, setter failures, local Undo, and clipboard fallback. The opt-in integration suites cover typed revisions, custom formatting and recorded speech with the local model.
 - Release app assembly and ad-hoc code-signature verification.
 
 The following checks require interactive use, permissions, audio hardware, and local Apple Intelligence assets. They remain experimental until completed on representative apps and locales:
