@@ -62,6 +62,8 @@ An explicit English substitution such as “use green instead of blue” can rep
 
 Standalone purchase requests can add an item even if the model proposed overwriting an earlier purchase. A shared purchase verb alone cannot establish the correction target. Recognised informational questions are omitted from revision input, while edit requests phrased as questions still go through revision.
 
+Standalone observations such as “I see the charter” are appended as notes using the spoken wording. A bare observation opener such as “I see” and a one-word fragment already covered by an existing item leave the document intact. In a mixed turn, observational clauses are treated as supporting additions.
+
 `RevisionDocument` applies the batch to a copy and rejects unknown IDs, duplicate targets, and empty item text. Unaddressed items retain their ID, kind, and text. Built-in layouts render matching text once across item IDs and prefer checklist entries over identical notes in grouped layouts. Custom layouts use a second local model request whose output is only used for presentation.
 
 The worker commits the new items and rendered text together and records the previous snapshot for Undo. On failure, it leaves the snapshot intact, returns the phrase to the front of the queue, and offers Retry or Clear.

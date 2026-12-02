@@ -3,6 +3,18 @@ import XCTest
 @testable import SpeakAs
 
 final class RevisionCoreTests: XCTestCase {
+    func testStandaloneObservationsPreserveContentAndSkipFiller() {
+        XCTAssertEqual(
+            RevisionEvidence.standaloneObservations(in: "I see the agenda. But I don’t see the minutes."),
+            ["I see the agenda.", "But I don’t see the minutes."]
+        )
+        XCTAssertEqual(RevisionEvidence.standaloneObservations(in: "I see"), [])
+        XCTAssertNil(RevisionEvidence.standaloneObservations(in: "I see the agenda, now move the review to Friday."))
+        let mixed = RevisionEvidence("I see the agenda. Move the review to Friday.")
+        XCTAssertFalse(mixed.supportsCorrection(from: "I see the minutes", to: "I see the agenda"))
+        XCTAssertTrue(mixed.supportsCorrection(from: "Review on Thursday", to: "Review on Friday"))
+    }
+
     func testRecentEditContextTracksChangedIDsAndFollowsUndo() throws {
         let initial = try RevisionDocument().applying([.add(.fact, "Launch Monday"), .add(.task, "Buy milk")])
         let firstContext = try XCTUnwrap(RecentRevisionEdit(phrase: "Launch Monday and buy milk", before: .init(), after: initial))

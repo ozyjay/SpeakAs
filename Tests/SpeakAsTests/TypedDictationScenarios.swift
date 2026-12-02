@@ -2,6 +2,29 @@
 
 extension TypedDictationScenario {
     static let all: [Self] = [
+        .init("Live charter observations keep each existing bullet", .init(
+            "I see membership roles and responsibilities",
+            .add(.fact, "membership", "roles", "responsibilities")
+        ), .init(
+            "I don't see the draft",
+            .add(.fact, "don t", "draft")
+        ), .init(
+            "But I do see the resulting team charter",
+            .add(.fact, "resulting team charter")
+        ), .init(
+            "I see"
+        ), .init(
+            "Responsibilities"
+        ), .init(
+            "And I see team roles and responsibilities",
+            .add(.fact, "team roles and responsibilities")
+        ), .init(
+            "I see good use of task trackers",
+            .add(.fact, "task trackers")
+        ), .init(
+            "And I see good use of trace cards",
+            .add(.fact, "trace cards")
+        )),
         .init("A full handover keeps details from the start, middle and end", .init(
             """
             Right, this is the handover for Saturday's community book sale. The east car park is reserved

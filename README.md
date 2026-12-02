@@ -55,7 +55,7 @@ Get-Content -LiteralPath (Join-Path $HOME 'Library/Logs/SpeakAs/Dictation.log') 
 
 SpeakAs creates the local file after the first recognised speech segment and appends one timestamped transcript line per segment. Audio and typed input are excluded. Rebuild without `-LogDictation` to stop logging. Existing entries stay in the file until you remove it.
 
-Run `bash ./scripts/smoke-test-model.sh` to check typed dictation with the on-device Apple Intelligence model. The suite includes 23 complex scenarios covering long phrases, multi-turn revisions, explicit removal and repeated details. To try them in the app, paste each turn into the typed field as a single line. [Typed dictation scenarios](Tests/SpeakAsTests/TypedDictationScenarios.swift)
+Run `bash ./scripts/smoke-test-model.sh` to check typed dictation with the on-device Apple Intelligence model. The suite covers long phrases, multi-turn revisions, explicit removal and repeated details. To try a scenario in the app, paste each turn into the typed field as a single line. [Typed dictation scenarios](Tests/SpeakAsTests/TypedDictationScenarios.swift)
 
 When you start a document with a longer English dictation, SpeakAs keeps whole sentences and attaches clearly signalled follow-up details to their bullets. Corrections to existing items use targeted replacements to preserve surrounding details. For example, changing a deadline from Tuesday at 3 pm to Wednesday afternoon can replace the old time as well as the day.
 

@@ -162,6 +162,10 @@ enum RevisionEngine {
     ) async throws -> [RevisionEdit] {
         let document = previous.document
         let transcript = phrase.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        if let observations = RevisionEvidence.standaloneObservations(in: transcript) {
+            return observations.map { .add(.fact, $0) }
+        }
+        if RevisionEvidence.repeatsSingleWord(transcript, in: document) { return [] }
         #if compiler(>=6.4)
         let options = GenerationOptions(samplingMode: .greedy)
         #else

@@ -58,6 +58,34 @@ struct RevisionEvidence {
         return editable.count == sentences.count ? transcript : editable.joined(separator: " ")
     }
 
+    /// Return complete observations verbatim when the turn contains only observations.
+    static func standaloneObservations(in transcript: String) -> [String]? {
+        let sentences = sentences(in: transcript)
+        guard !sentences.isEmpty else { return nil }
+        var observations: [String] = []
+        for sentence in sentences {
+            guard let content = observationContent(sentence) else { return nil }
+            if !words(in: String(content)).isEmpty { observations.append(sentence) }
+        }
+        return observations
+    }
+
+    static func repeatsSingleWord(_ transcript: String, in document: RevisionDocument) -> Bool {
+        guard let word = transcript.wholeMatch(of: #/([\p{L}]+)[.!?]?/#)?.1 else { return false }
+        return document.items.contains { words(in: $0.text).contains(word.lowercased()) }
+    }
+
+    private static func observationContent(_ text: String) -> Substring? {
+        guard let match = text.wholeMatch(
+            of: #/(?:(?:and|but|also) )?I (?:(?:do not|don['’]t|do) )?(?:see|saw|notice|noticed)\b(.*)/#.ignoresCase()
+        ) else { return nil }
+        // A sentence can start with an observation and then explicitly request an edit.
+        guard match.1.firstMatch(
+            of: #/(?:[,;]\s*(?:(?:and|but|now|then)\s+)?|\b(?:and|but|then) )(?:(?:then|also|please) )?(?:add|ask|assign|buy|change|correct|drop|include|move|remove|replace|update)\b/#.ignoresCase()
+        ) == nil else { return nil }
+        return match.1
+    }
+
     func standalonePurchase(matching proposed: String) -> String? {
         guard isEnglish else { return nil }
         return clauses.first { clause in
@@ -256,7 +284,8 @@ struct RevisionEvidence {
                       options: .regularExpression) != nil {
             return .removal
         }
-        if text.range(of: #"(?i)^\W*(?:also\b|(?:and\s+)?(?:add|include|ask|assign)\b|and\b.*\b(?:as well|too)\W*$)"#,
+        if observationContent(text) != nil ||
+            text.range(of: #"(?i)^\W*(?:also\b|(?:and\s+)?(?:add|include|ask|assign)\b|and\b.*\b(?:as well|too)\W*$)"#,
                       options: .regularExpression) != nil {
             return .addition
         }
