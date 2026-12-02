@@ -33,14 +33,18 @@ The script produces `dist/SpeakAs.app`, ad-hoc signed for local development. It 
 For repeated live-insertion testing, use an Apple Development signing identity from your Keychain:
 
 ```powershell
-pwsh -NoProfile -Command {
-    $env:SPEAKAS_SIGN_IDENTITY = 'Apple Development'
-    bash ./scripts/build.sh debug
-    exit $LASTEXITCODE
-}
+./scripts/rebuild-development.ps1
 ```
 
-The signed build goes to `dist/development/SpeakAs.app`. If Keychain has multiple matching identities, use the exact identity name or certificate hash shown by `security find-identity -v -p codesigning`. Quit the previous copy of SpeakAs before opening the signed build. Grant the signed build access once in **System Settings → Privacy & Security → Device Control and Data Access** (labelled **Accessibility** on some macOS versions). Keep using the same bundle ID, signing identity and app path for subsequent tests.
+This command finds the sole Apple Development identity in your Keychain, builds and verifies `dist/development/SpeakAs.app`, quits any SpeakAs copy running from this repository after the build succeeds, and opens the replacement. It defaults to a debug build. Pass `-Configuration release` for a release build or `-NoLaunch` to leave the verified app closed.
+
+If Keychain has multiple matching identities, pass the exact identity name or certificate hash shown by `security find-identity -v -p codesigning`:
+
+```powershell
+./scripts/rebuild-development.ps1 -SigningIdentity 'CERTIFICATE_HASH'
+```
+
+Grant the signed build access once in **System Settings → Privacy & Security → Device Control and Data Access** (labelled **Accessibility** on some macOS versions). Keep using the same bundle ID, signing identity and app path for subsequent tests.
 
 Run `bash ./scripts/smoke-test-model.sh` to check typed dictation with the on-device Apple Intelligence model. The suite includes 23 complex scenarios covering long phrases, multi-turn revisions, explicit removal and repeated details. To try them in the app, paste each turn into the typed field as a single line. [Typed dictation scenarios](Tests/SpeakAsTests/TypedDictationScenarios.swift)
 
