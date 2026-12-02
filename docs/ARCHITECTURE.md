@@ -46,7 +46,9 @@ A new recognition segment can begin while the revision worker is processing earl
 
 ### Revision engine
 
-`RevisionQueue` preserves phrase order. `RevisionEngine` starts a fresh `LanguageModelSession` per phrase and requests guided edits against the latest `RevisionDocument`. The document stores independent facts and tasks with IDs assigned by the app. The prompt asks the model to keep related details such as conditions, deadlines and reasons in the same item, and to carry those details forward when correcting a single value. Updates and removals target existing IDs. A removal also requires a quote from the current phrase.
+`RevisionQueue` preserves phrase order. `RevisionEngine` starts a fresh on-device `LanguageModelSession` per phrase. The document stores independent facts and tasks with IDs assigned by the app.
+
+For a new document, shorter dictation uses guided extraction. For three or more sentences in English, `DictationSegments` keeps the original sentence wording, attaches clearly signalled continuations and uses the model to identify action items. For a follow-up, the model proposes exact replacements within existing items, separate removals and genuinely new points. `RevisionEvidence` checks the proposals against the current phrase. A replacement must match a unique span in its target. A removal must quote the current phrase and identify a unique target. The engine applies the validated batch to a copy of the document.
 
 `RevisionDocument` applies the batch to a copy and rejects unknown IDs, duplicate targets, and empty item text. Unaddressed items retain their ID, kind, and text. Built-in layouts render matching text once across item IDs and prefer checklist entries over identical notes in grouped layouts. Custom layouts use a second local model request whose output is only used for presentation.
 

@@ -80,9 +80,50 @@ final class RevisionCoreTests: XCTestCase {
     }
 
     func testRemovalEvidenceMustComeFromTheNewPhrase() throws {
-        let proposal = ProposedEdit(operation: .remove, itemID: 1, text: "Remove dark mode")
+        let proposal = ItemRemoval(id: 1, request: "Remove dark mode")
         XCTAssertThrowsError(try proposal.validated(for: "Add offline support."))
         XCTAssertEqual(try proposal.validated(for: "Please remove dark mode."), .remove(id: 1))
+    }
+
+    func testCorrectionReplacesAUniqueSpanAndPreservesSurroundingDetails() throws {
+        let document = try RevisionDocument().applying([
+            .add(.task, "Inez should confirm the booking by Monday once both deposits arrive."),
+            .add(.fact, "The Monday delivery moved from last Monday."),
+        ])
+        XCTAssertEqual(
+            try RevisionEngine.correction(ItemCorrection(id: 1, oldWords: "Monday", newWords: "Thursday"), in: document),
+            .update(id: 1, text: "Inez should confirm the booking by Thursday once both deposits arrive.")
+        )
+        XCTAssertThrowsError(
+            try RevisionEngine.correction(ItemCorrection(id: 2, oldWords: "Monday", newWords: "Thursday"), in: document)
+        )
+    }
+
+    func testOnlyAnExplicitRemovalOfTheRightItemIsSupported() {
+        let side = RevisionItem(id: 1, kind: .fact, text: "Use the side gate.")
+        let main = RevisionItem(id: 2, kind: .fact, text: "Use the main gate.")
+        let request = "Remove the side gate."
+        let evidence = RevisionEvidence(request)
+        XCTAssertTrue(evidence.supportsRemoval(request, of: side, among: [side, main]))
+        XCTAssertFalse(evidence.supportsRemoval(request, of: main, among: [side, main]))
+        XCTAssertFalse(
+            RevisionEvidence("Please don't remove the side gate.").supportsRemoval(
+                "remove the side gate", of: side, among: [side, main]
+            )
+        )
+    }
+
+    func testLongDictationKeepsReasonsAndAttachmentsWithTheRelevantPoint() {
+        let segments = DictationSegments("""
+        Okay, use the back stairs because the lift is under maintenance.
+        Owen should send the briefing on Friday. Include the revised timetable.
+        The front office is open on Saturday.
+        """)
+        XCTAssertEqual(segments.completePoints, [
+            "Use the back stairs because the lift is under maintenance.",
+            "Owen should send the briefing on Friday. Include the revised timetable.",
+            "The front office is open on Saturday.",
+        ])
     }
 
     func testInvalidBatchesCannotPartiallyUpdateTheDocument() throws {
