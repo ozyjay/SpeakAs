@@ -131,24 +131,36 @@ enum RevisionEngine {
     static func revise(
         _ previous: RevisionSnapshot,
         with phrase: String,
-        presentation: RevisionPresentation
+        presentation: RevisionPresentation,
+        useRecentEdit: Bool = true
     ) async throws -> RevisionSnapshot {
         let editablePhrase = RevisionEvidence.removingInformationalQuestions(from: phrase)
         guard !editablePhrase.isEmpty else { return previous }
         let model = SystemLanguageModel.default
         guard case .available = model.availability else { throw RevisionError.modelUnavailable }
-        let edits = try await proposeEdits(to: previous.document, phrase: editablePhrase, model: model)
-        let document = try previous.document.applying(edits)
+        let commands = useRecentEdit && previous.recentEdit != nil
+            ? RecentRevisionEdit.commands(in: editablePhrase) : [editablePhrase]
+        var draft = previous
+        for command in commands {
+            try Task.checkCancellation()
+            let edits = try await proposeEdits(to: draft, phrase: command, model: model, useRecentEdit: useRecentEdit)
+            draft.document = try draft.document.applying(edits)
+        }
+        let document = draft.document
         if document == previous.document, presentation == previous.presentation { return previous }
 
         try Task.checkCancellation()
         let output = try await render(document, presentation: presentation, model: model)
-        return RevisionSnapshot(document: document, presentation: presentation, output: output)
+        let recentEdit = document == previous.document ? previous.recentEdit : RecentRevisionEdit(
+            phrase: editablePhrase, before: previous.document, after: document
+        )
+        return RevisionSnapshot(document: document, presentation: presentation, output: output, recentEdit: recentEdit)
     }
 
     private static func proposeEdits(
-        to document: RevisionDocument, phrase: String, model: SystemLanguageModel
+        to previous: RevisionSnapshot, phrase: String, model: SystemLanguageModel, useRecentEdit: Bool
     ) async throws -> [RevisionEdit] {
+        let document = previous.document
         let transcript = phrase.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         #if compiler(>=6.4)
         let options = GenerationOptions(samplingMode: .greedy)
@@ -181,14 +193,20 @@ enum RevisionEngine {
             return joinedPoints(draft.points, segments: segments).map(\.edit)
         }
 
+        let focusedIDs = useRecentEdit && RecentRevisionEdit.isStandaloneReference(transcript)
+            ? (previous.recentEdit?.liveItemIDs(in: document) ?? []) : []
+        // A bare reference gives the model no authority to choose between multiple recent edits.
+        if focusedIDs.count > 1 { return [] }
+        let focusedID = focusedIDs.first
         let session = LanguageModelSession(model: model, instructions: correctionInstructions + "\n" + pointInstructions)
         let response = try await session.respond(
-            to: "Current items:\n\(document.modelInput)\n\nDictation:\n\(transcript)",
+            to: followUpPrompt(previous, transcript: transcript, useRecentEdit: useRecentEdit),
             generating: DocumentChanges.self, options: options
         ).content
         let evidence = RevisionEvidence(transcript)
         let removals = response.removals.compactMap { removal -> RevisionEdit? in
-            guard let item = document.items.first(where: { $0.id == removal.id }),
+            guard focusedID == nil || removal.id == focusedID,
+                  let item = document.items.first(where: { $0.id == removal.id }),
                   evidence.supportsRemoval(removal.request, of: item, among: document.items) else { return nil }
             return try? removal.validated(for: transcript)
         }
@@ -206,7 +224,8 @@ enum RevisionEngine {
         var recoveredPurchases: [DictatedPoint] = []
         let proposedChanges = explicit + response.corrections.filter { !explicitIDs.contains($0.id) }
         let corrections = proposedChanges.compactMap { proposed -> RevisionEdit? in
-            guard !removedIDs.contains(proposed.id),
+            guard focusedID == nil || proposed.id == focusedID,
+                  !removedIDs.contains(proposed.id),
                   let item = document.items.first(where: { $0.id == proposed.id }) else { return nil }
             let timedChange = proposed.completingDaypart(in: transcript, document: document)
             let change = evidence.narrowingQuantityCorrection(timedChange, in: item)
@@ -223,6 +242,7 @@ enum RevisionEngine {
         }
 
         let afterCorrections = try document.applying(removals + corrections)
+        if focusedID != nil { return removals + corrections }
         var knownTexts = (document.items + afterCorrections.items).map(\.text)
         var additions: [RevisionEdit] = []
         for var point in response.newPoints + recoveredPurchases
@@ -241,6 +261,26 @@ enum RevisionEngine {
             knownTexts.append(point.text)
         }
         return removals + corrections + additions
+    }
+
+    static func followUpPrompt(_ snapshot: RevisionSnapshot, transcript: String, useRecentEdit: Bool) -> String {
+        var prompt = "Current items:\n\(snapshot.document.modelInput)\n\n"
+        if useRecentEdit, RecentRevisionEdit.refersBack(transcript), let recent = snapshot.recentEdit {
+            let ids = recent.liveItemIDs(in: snapshot.document)
+            if !ids.isEmpty {
+                prompt += """
+                Most recent document edit:
+                Previous dictation excerpt: \(String(reflecting: recent.phrase))
+                Existing items changed in that edit: \(ids.map(String.init).joined(separator: ", "))
+                Use this only to resolve a reference in the new dictation. An explicitly named target takes priority.
+                For a correction, replace the smallest exact span. Preserve quantities, dates, owners and other details
+                the speaker did not change. A correction is an update to the item, with no new point for the same request.
+
+
+                """
+            }
+        }
+        return prompt + "Dictation:\n\(transcript)"
     }
 
     private static func joinedPoints(_ draft: [DictatedPoint], segments: DictationSegments) -> [DictatedPoint] {

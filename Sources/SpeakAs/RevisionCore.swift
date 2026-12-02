@@ -49,6 +49,45 @@ struct RevisionSnapshot: Equatable {
     var document = RevisionDocument()
     var presentation: RevisionPresentation?
     var output = ""
+    var recentEdit: RecentRevisionEdit?
+}
+
+struct RecentRevisionEdit: Equatable {
+    let phrase: String
+    let itemIDs: [Int]
+
+    init?(phrase: String, before: RevisionDocument, after: RevisionDocument) {
+        let previousItems = Dictionary(uniqueKeysWithValues: before.items.map { ($0.id, $0) })
+        let itemIDs = after.items.filter { previousItems[$0.id] != $0 }.map(\.id)
+        guard !itemIDs.isEmpty else { return nil }
+        self.phrase = String(phrase.prefix(500))
+        self.itemIDs = itemIDs
+    }
+
+    static func refersBack(_ phrase: String) -> Bool {
+        phrase.firstMatch(
+            of: #/\b(?:make|change|move|update|remove|replace|keep|switch|correct|drop) (?:that|it|the last (?:one|point|item|bullet))\b/#.ignoresCase()
+        ) != nil
+    }
+
+    static func isStandaloneReference(_ phrase: String) -> Bool {
+        phrase.firstMatch(
+            of: #/^(?:actually,? )?(?:please )?(?:make|change|move|update|remove|replace|keep|switch|correct|drop) (?:that|it|the last (?:one|point|item|bullet))\b[^,;.!?]*[.!?]?$/#.ignoresCase()
+        ) != nil &&
+            phrase.firstMatch(of: #/\b(?:and|but|also|plus|then|or)\b/#.ignoresCase()) == nil
+    }
+
+    static func commands(in phrase: String) -> [String] {
+        guard let match = phrase.wholeMatch(
+            of: #/(.+?)(?:,\s*(?:and\s+)?|\s+and\s+)((?:also\s+)?(?:add|include|ask|assign)\b.+)/#.ignoresCase()
+        ), isStandaloneReference(String(match.1)) else { return [phrase] }
+        return [String(match.1), String(match.2)]
+    }
+
+    func liveItemIDs(in document: RevisionDocument) -> [Int] {
+        let liveIDs = Set(document.items.map(\.id))
+        return itemIDs.filter { liveIDs.contains($0) }
+    }
 }
 
 struct RevisionHistory {

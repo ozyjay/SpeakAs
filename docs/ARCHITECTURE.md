@@ -50,6 +50,10 @@ When the signed development bundle enables dictation logging, capture appends th
 
 `RevisionQueue` preserves phrase order. `RevisionEngine` starts a fresh on-device `LanguageModelSession` per phrase. The document stores independent facts and tasks with IDs assigned by the app.
 
+For follow-ups such as “make that” or “change the last item”, the model receives a short excerpt of the last committed document-changing phrase and the IDs it added or updated, alongside the current document. The model uses this context to resolve references. The snapshot keeps the excerpt in memory so undo restores the previous context and clear drops it. A removal-only edit clears the reference context.
+
+A standalone backward reference can target a single recent item. When multiple recent items are possible targets, that reference leaves them intact. When a phrase follows the reference with an explicit addition, the engine plans both commands in order against a draft and commits the combined result as one revision.
+
 For a new document, shorter dictation uses guided extraction. For three or more sentences in English, `DictationSegments` keeps the original sentence wording, attaches clearly signalled continuations and uses the model to identify action items. For a follow-up, the model proposes exact replacements within existing items, separate removals and genuinely new points. `RevisionEvidence` checks the proposals against the current phrase. A replacement must match a unique span in its target. A removal must quote the current phrase and identify a unique target. The engine applies the validated batch to a copy of the document.
 
 Short English extracts can also join a requirement to the point it qualifies. A quantity-only correction can keep the original specification intact. When a correction names a weekday and a part of the day, the engine can replace a stale clock time along with the weekday. Additions that merely repeat an applied quantity, handover or deadline correction are dropped. A temporal follow-up can name the subject from the preceding clause when a single stored item corroborates it.

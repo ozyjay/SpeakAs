@@ -3,6 +3,39 @@ import XCTest
 @testable import SpeakAs
 
 final class RevisionCoreTests: XCTestCase {
+    func testRecentEditContextTracksChangedIDsAndFollowsUndo() throws {
+        let initial = try RevisionDocument().applying([.add(.fact, "Launch Monday"), .add(.task, "Buy milk")])
+        let firstContext = try XCTUnwrap(RecentRevisionEdit(phrase: "Launch Monday and buy milk", before: .init(), after: initial))
+        let previous = RevisionSnapshot(document: initial, recentEdit: firstContext)
+        let revised = try initial.applying([.update(id: 2, text: "Buy light milk"), .add(.task, "Buy bread")])
+        let context = try XCTUnwrap(RecentRevisionEdit(phrase: "Light milk, and buy bread", before: initial, after: revised))
+        XCTAssertEqual(context.itemIDs, [2, 3])
+        let removed = try initial.applying([.remove(id: 2)])
+        XCTAssertNil(RecentRevisionEdit(phrase: "Remove the milk", before: initial, after: removed))
+
+        var history = RevisionHistory()
+        XCTAssertTrue(history.record(previous: previous, next: RevisionSnapshot(document: revised, recentEdit: context)))
+        XCTAssertEqual(history.undo()?.recentEdit, firstContext)
+    }
+
+    func testRecentEditContextAppearsOnlyForBackwardReferences() throws {
+        let document = try RevisionDocument().applying([.add(.task, "Buy milk"), .add(.task, "Buy bread")])
+        let recent = try XCTUnwrap(RecentRevisionEdit(phrase: "Add milk and bread", before: .init(), after: document))
+        let snapshot = RevisionSnapshot(document: document, recentEdit: recent)
+        let correction = "Actually make that light milk"
+        let baseline = RevisionEngine.followUpPrompt(snapshot, transcript: correction, useRecentEdit: false)
+        let prompted = RevisionEngine.followUpPrompt(snapshot, transcript: correction, useRecentEdit: true)
+        XCTAssertTrue(prompted.contains("Previous dictation excerpt: \"Add milk and bread\""))
+        XCTAssertTrue(prompted.contains("Existing items changed in that edit: 1, 2"))
+        XCTAssertFalse(baseline.contains("Previous dictation excerpt"))
+        XCTAssertTrue(baseline.contains(document.modelInput))
+        XCTAssertTrue(prompted.contains(document.modelInput))
+        XCTAssertEqual(
+            RevisionEngine.followUpPrompt(snapshot, transcript: "Buy chocolate", useRecentEdit: true),
+            RevisionEngine.followUpPrompt(snapshot, transcript: "Buy chocolate", useRecentEdit: false)
+        )
+    }
+
     func testBuiltInFormatsAreAvailableWithoutCustomInstructions() {
         for format in CaptureFormat.allCases where format != .custom {
             XCTAssertNotNil(RevisionPresentation(format: format))

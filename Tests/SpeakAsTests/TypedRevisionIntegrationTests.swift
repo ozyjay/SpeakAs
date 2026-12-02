@@ -8,12 +8,21 @@ final class TypedRevisionIntegrationTests: XCTestCase {
             "Set SPEAKAS_TEST_MODEL=1 to replay the live dictation transcript."
         )
         let bullets = try XCTUnwrap(RevisionPresentation(format: .bullets))
+        for useRecentEdit in [false, true] {
+            try await replayLiveShoppingList(presentation: bullets, useRecentEdit: useRecentEdit)
+        }
+    }
+
+    private func replayLiveShoppingList(presentation bullets: RevisionPresentation, useRecentEdit: Bool) async throws {
         // These are the four segment boundaries from the 2 December live test.
         let initial = try await RevisionEngine.revise(RevisionSnapshot(), with: "Buy some milk", presentation: bullets)
         let originalMilk = try XCTUnwrap(initial.document.items.first { $0.text.localizedCaseInsensitiveContains("milk") })
         XCTAssertEqual(initial.document.items.count, 1)
+        XCTAssertEqual(initial.recentEdit?.itemIDs, [originalMilk.id])
 
-        let corrected = try await RevisionEngine.revise(initial, with: "Actually make that light milk", presentation: bullets)
+        let corrected = try await RevisionEngine.revise(
+            initial, with: "Actually make that light milk", presentation: bullets, useRecentEdit: useRecentEdit
+        )
         let milk = try XCTUnwrap(corrected.document.items.first { $0.id == originalMilk.id })
         XCTAssertTrue(milk.text.localizedCaseInsensitiveContains("light milk"), corrected.output)
         XCTAssertEqual(corrected.document.items.count, 1, corrected.output)
@@ -27,6 +36,68 @@ final class TypedRevisionIntegrationTests: XCTestCase {
 
         let afterQuestion = try await RevisionEngine.revise(shopping, with: "What happened to the milk", presentation: bullets)
         XCTAssertEqual(afterQuestion, shopping, afterQuestion.output)
+    }
+
+    func testRecentContextDisambiguatesWhichMilkToCorrect() async throws {
+        try XCTSkipUnless(
+            ProcessInfo.processInfo.environment["SPEAKAS_TEST_MODEL"] == "1",
+            "Set SPEAKAS_TEST_MODEL=1 to compare the revision prompts."
+        )
+        let bullets = try XCTUnwrap(RevisionPresentation(format: .bullets))
+        let before = try RevisionDocument().applying([
+            .add(.task, "Buy milk for the flat"),
+            .add(.task, "Buy milk for the office"),
+        ])
+        let document = try before.applying([.update(id: 2, text: "Buy two cartons of milk for the office")])
+        let recent = try XCTUnwrap(RecentRevisionEdit(
+            phrase: "Make the office order two cartons of milk", before: before, after: document
+        ))
+        let snapshot = RevisionSnapshot(document: document, presentation: bullets,
+                                        output: document.renderBuiltIn(.bullets), recentEdit: recent)
+        for useRecentEdit in [false, true] {
+            let start = ContinuousClock.now
+            let revised = try await RevisionEngine.revise(
+                snapshot, with: "Actually make that light milk", presentation: bullets, useRecentEdit: useRecentEdit
+            )
+            let changedIDs = revised.document.items.filter { !document.items.contains($0) }.map(\.id)
+            print("Recent edit context \(useRecentEdit ? "on" : "off"): changed IDs \(changedIDs), \(start.duration(to: .now))")
+            if useRecentEdit {
+                XCTAssertEqual(changedIDs, [2], revised.output)
+                XCTAssertTrue(revised.output.localizedCaseInsensitiveContains("light milk"), revised.output)
+                XCTAssertTrue(revised.output.localizedCaseInsensitiveContains("two cartons"), revised.output)
+                XCTAssertTrue(revised.document.items.contains(document.items[0]), revised.output)
+            }
+        }
+    }
+
+    func testRecentContextHandlesAmbiguityAndMixedEdits() async throws {
+        try XCTSkipUnless(
+            ProcessInfo.processInfo.environment["SPEAKAS_TEST_MODEL"] == "1",
+            "Set SPEAKAS_TEST_MODEL=1 to exercise recent references."
+        )
+        let outline = try XCTUnwrap(RevisionPresentation(format: .outline))
+        let before = try RevisionDocument().applying([.add(.task, "Buy milk for the flat")])
+        let document = try before.applying([.add(.task, "Buy milk for the office")])
+        let twoTargets = try XCTUnwrap(RecentRevisionEdit(phrase: "Buy milk for both places", before: .init(), after: document))
+        let snapshot = RevisionSnapshot(document: document, presentation: outline,
+                                        output: document.renderBuiltIn(.outline), recentEdit: twoTargets)
+        let ambiguous = try await RevisionEngine.revise(snapshot, with: "Actually make that light milk", presentation: outline)
+        XCTAssertEqual(ambiguous, snapshot)
+
+        let oneTarget = try XCTUnwrap(RecentRevisionEdit(phrase: "Buy milk for the office", before: before, after: document))
+        var later = snapshot
+        later.recentEdit = oneTarget
+        let revised = try await RevisionEngine.revise(
+            later, with: "Actually make that light milk, and add chocolate too.", presentation: outline
+        )
+        XCTAssertEqual(revised.document.items.count, 3, revised.output)
+        XCTAssertTrue(revised.document.items.contains(document.items[0]), revised.output)
+        XCTAssertTrue(revised.document.items.contains {
+            $0.id == 2 && $0.text.localizedCaseInsensitiveContains("light milk for the office")
+        }, revised.output)
+        XCTAssertTrue(revised.document.items.contains {
+            $0.id == 3 && $0.text.localizedCaseInsensitiveContains("chocolate")
+        }, revised.output)
     }
 
     func testRepeatingTheCookiesRequestKeepsOneItem() async throws {
