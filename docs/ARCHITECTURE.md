@@ -44,6 +44,8 @@ An `SFSpeechAudioBufferRecognitionRequest` receives microphone buffers from one 
 
 A new recognition segment can begin while the revision worker is processing earlier phrases. This keeps capture responsive without making document revisions concurrent.
 
+When the signed development bundle enables dictation logging, capture appends the recognised text as each non-empty speech segment closes. It writes to a private local file before queuing the segment for revision, so a revision retry adds no duplicate transcript entry.
+
 ### Revision engine
 
 `RevisionQueue` preserves phrase order. `RevisionEngine` starts a fresh on-device `LanguageModelSession` per phrase. The document stores independent facts and tasks with IDs assigned by the app.

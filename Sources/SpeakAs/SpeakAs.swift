@@ -28,6 +28,7 @@ final class Capture: ObservableObject {
     @Published var typed = ""
     private var engine = AVAudioEngine()
     private let recognizer = SFSpeechRecognizer(locale: .current)
+    private let dictationLog = DictationLog.developmentLog()
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var recognition: SFSpeechRecognitionTask?
     private var timer: Task<Void, Never>?
@@ -133,7 +134,14 @@ final class Capture: ObservableObject {
         request?.endAudio(); recognition?.cancel(); request = nil; recognition = nil
         let phrase = transcript.trimmingCharacters(in: .whitespacesAndNewlines); transcript = ""
         Diagnostics.capture.info("Speech segment ended (recognised speech: \(!phrase.isEmpty), restart: \(restart))")
-        if !phrase.isEmpty { enqueue(phrase) }
+        if !phrase.isEmpty {
+            do {
+                try dictationLog?.append(phrase)
+            } catch {
+                Diagnostics.capture.error("Could not write the development dictation log")
+            }
+            enqueue(phrase)
+        }
         if restart && listening { beginSegment() } else { listening = false }
     }
     func stop() { guard listening else { return }; finishSegment(restart: false); status = processing ? "Finishing…" : "Ready" }

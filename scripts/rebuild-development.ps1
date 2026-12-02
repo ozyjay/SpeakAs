@@ -4,6 +4,7 @@ param(
     [ValidateSet('debug', 'release')]
     [string]$Configuration = 'debug',
     [string]$SigningIdentity,
+    [switch]$LogDictation,
     [switch]$NoLaunch
 )
 
@@ -38,9 +39,11 @@ if ([string]::IsNullOrWhiteSpace($SigningIdentity)) {
 }
 
 $previousIdentity = $env:SPEAKAS_SIGN_IDENTITY
+$previousLogSetting = $env:SPEAKAS_LOG_DICTATION
 Push-Location $project
 try {
     $env:SPEAKAS_SIGN_IDENTITY = $SigningIdentity
+    $env:SPEAKAS_LOG_DICTATION = if ($LogDictation) { '1' } else { '0' }
     & bash ./scripts/build.sh $Configuration
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 } finally {
@@ -49,6 +52,7 @@ try {
     } else {
         $env:SPEAKAS_SIGN_IDENTITY = $previousIdentity
     }
+    $env:SPEAKAS_LOG_DICTATION = $previousLogSetting
     Pop-Location
 }
 

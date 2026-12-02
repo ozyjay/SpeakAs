@@ -9,6 +9,11 @@ if [[ "$#" -gt 1 || "$configuration" != debug && "$configuration" != release ]];
 fi
 
 signer="${SPEAKAS_SIGN_IDENTITY:--}"
+log_dictation="${SPEAKAS_LOG_DICTATION:-0}"
+if [[ "$log_dictation" == 1 && "$signer" == "-" ]]; then
+    echo "Dictation logging requires a development signing identity." >&2
+    exit 2
+fi
 output_dir="$PWD/dist"
 if [[ "$signer" != "-" ]]; then
     output_dir="$output_dir/development"
@@ -24,6 +29,9 @@ staged_app="$staging/SpeakAs.app"
 mkdir -p "$staged_app/Contents/MacOS"
 cp "$bin_dir/SpeakAs" "$staged_app/Contents/MacOS/SpeakAs"
 cp Info.plist "$staged_app/Contents/Info.plist"
+if [[ "$log_dictation" == 1 ]]; then
+    /usr/libexec/PlistBuddy -c 'Add :SpeakAsLogDictation bool true' "$staged_app/Contents/Info.plist"
+fi
 codesign --force --sign "$signer" "$staged_app"
 codesign --verify --deep --strict "$staged_app"
 
