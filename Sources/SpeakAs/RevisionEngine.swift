@@ -152,7 +152,7 @@ enum RevisionEngine {
         useRecentEdit: Bool = true,
         onAmbiguousReference: @MainActor () -> Void = {}
     ) async throws -> RevisionSnapshot {
-        let editablePhrase = RevisionEvidence.removingInformationalQuestions(from: phrase)
+        let editablePhrase = RevisionEvidence.editableContent(in: phrase)
         guard !editablePhrase.isEmpty else { return previous }
         let model = SystemLanguageModel.default
         guard case .available = model.availability else { throw RevisionError.modelUnavailable }
@@ -297,6 +297,8 @@ enum RevisionEngine {
             return matches.first
         }
         let explicitIDs = Set(explicit.map(\.id))
+        let scheduledItems = document.items.filter(RevisionEvidence.namesWeekday)
+        let shortChoices = document.items.filter(RevisionEvidence.isShortChoice)
         var appliedChanges: [ItemCorrection] = []
         var recoveredPurchases: [DictatedPoint] = []
         let proposedChanges = explicit + response.corrections.filter { !explicitIDs.contains($0.id) }
@@ -308,7 +310,12 @@ enum RevisionEngine {
             let change = evidence.narrowingQuantityCorrection(timedChange, in: item)
             guard let edit = try? correction(change, in: document),
                   case let .update(_, revised) = edit else { return nil }
-            guard evidence.supportsCorrection(from: item.text, to: revised) else {
+            guard explicitIDs.contains(item.id) || evidence.supportsCorrection(
+                from: item.text, to: revised,
+                hasReferenceTarget: focusedID == item.id || document.items.count == 1,
+                allowsWeekdayFragment: scheduledItems.count == 1 && scheduledItems.first?.id == item.id,
+                allowsShortChoice: shortChoices.count == 1 && shortChoices.first?.id == item.id
+            ) else {
                 if let purchase = evidence.standalonePurchase(matching: revised) {
                     recoveredPurchases.append(DictatedPoint(category: .action, text: purchase))
                 }
@@ -334,6 +341,7 @@ enum RevisionEngine {
             })
             else { continue }
             point.text = evidence.resolvingSubject(in: point.text, against: afterCorrections.items)
+            if evidence.isDirectTask(point.text) { point.category = .action }
             additions.append(point.edit)
             knownTexts.append(point.text)
         }

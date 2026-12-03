@@ -24,18 +24,20 @@ struct RevisionEvidence {
         self.isEnglish = isEnglish
         var clauses: [Clause] = []
         for sentence in Self.sentences(in: transcript) {
-            var inheritedIntent = Self.intent(of: sentence)
+            var inheritedIntent: Clause.Intent = .unspecified
             let startsWithCorrection = sentence.firstMatch(of: #/^(?:actually|correction)\b/#.ignoresCase()) != nil
             for part in sentence.components(separatedBy: ", ") {
-                let partIntent: Clause.Intent = !startsWithCorrection && Self.isStandalonePurchase(part)
+                let exception = inheritedIntent == .confirmation &&
+                    part.firstMatch(of: #/^(?:but )?(?:on|at|during) .+? it\b/#.ignoresCase()) != nil
+                let standaloneAction = !startsWithCorrection &&
+                    (Self.isStandalonePurchase(part) || Self.isStandaloneErrand(part))
+                let partIntent: Clause.Intent = exception || standaloneAction
                     ? .addition : Self.intent(of: part)
                 // Dictation can put a comma between the assignee and the task.
-                if part.firstMatch(of: #/^(?:also |and )?(?:ask|assign)\b/#.ignoresCase()) != nil {
-                    inheritedIntent = .addition
-                }
+                if partIntent != .unspecified { inheritedIntent = partIntent }
                 clauses.append(Clause(
                     text: part,
-                    intent: isEnglish ? (partIntent == .unspecified ? inheritedIntent : partIntent) : .unspecified
+                    intent: isEnglish ? inheritedIntent : .unspecified
                 ))
             }
         }
@@ -50,12 +52,24 @@ struct RevisionEvidence {
         }
     }
 
-    static func removingInformationalQuestions(from transcript: String) -> String {
+    static func editableContent(in transcript: String) -> String {
         let sentences = sentences(in: transcript)
-        let editable = sentences.filter {
-            $0.firstMatch(of: #/^(?:(?:what|where|when|who) (?:happened|is|are|was|were|did|do|does|will|should)|why (?:did|do|does|is|are)|(?:did|have) we)\b/#.ignoresCase()) == nil
+        let editable = sentences.compactMap { sentence -> String? in
+            if let negated = sentence.firstMatch(
+                of: #/^(?:please )?(?:don['’]t|do not) (?:remove|drop|delete|omit|scratch|discard|change|move|replace|update) [^,.!?]+? (?:requirement|item|point|bullet|note|section)\b/#.ignoresCase()
+            ) {
+                return sentence[negated.range.upperBound...].firstMatch(
+                    of: #/(?:,? (?:and|but) |, )((?:also |please )?(?:add|include|ask|assign)\b.+)$/#.ignoresCase()
+                ).map { String($0.1) }
+            }
+            let question = sentence.firstMatch(
+                of: #/^(?:what if|(?:what|where|when|who|why) (?:happened|is|are|was|were|did|do|does|will|would|should)|(?:did|have) we)\b/#.ignoresCase()
+            ) != nil
+            let statusQuestion = sentence.hasSuffix("?") &&
+                sentence.firstMatch(of: #/^(?:is|are|was|were|has|have|does|do|did)\b/#.ignoresCase()) != nil
+            return question || statusQuestion ? nil : sentence
         }
-        return editable.count == sentences.count ? transcript : editable.joined(separator: " ")
+        return editable == sentences ? transcript : editable.joined(separator: " ")
     }
 
     /// Return complete observations verbatim when the turn contains only observations.
@@ -95,29 +109,52 @@ struct RevisionEvidence {
         }?.text
     }
 
-    func supportsCorrection(from old: String, to revised: String) -> Bool {
+    func supportsCorrection(
+        from old: String, to revised: String, hasReferenceTarget: Bool = false,
+        allowsWeekdayFragment: Bool = false, allowsShortChoice: Bool = true
+    ) -> Bool {
         let original = Self.words(in: old)
         let proposed = Self.words(in: revised)
+        guard original != proposed else { return false }
         let source = clauses.filter { $0.intent == .unspecified }
         let inserted = Set(proposed).subtracting(original)
-        let retainedContext = Set(original).intersection(proposed).contains { word in
+        let anchors = Set(original).intersection(proposed).filter { word in
             word.contains(where: \.isLetter) && !Self.scheduleWords.contains(word) &&
-                !Self.purchaseVerbs.contains(word)
+                !Self.purchaseVerbs.contains(word) && !Self.genericTargetWords.contains(word)
         }
-        // A full rewrite needs an explicit reference to the old value. A short
-        // instruction such as "Use blue" can also take "green instead".
-        let namesPreviousValue = !original.isEmpty && source.contains {
-            Set(original).isSubset(of: $0.words) && inserted.isSubset(of: $0.words)
+        let replacesShortChoice = allowsShortChoice && old.wholeMatch(of: Self.shortChoice) != nil &&
+            revised.wholeMatch(of: Self.shortChoice) != nil
+        return source.contains { clause in
+            guard inserted.isSubset(of: clause.words) else { return false }
+            // A shorter restatement alone cannot justify deleting stored details.
+            if inserted.isEmpty, !Set(original).isSubset(of: clause.words) { return false }
+            if !anchors.isDisjoint(with: clause.words) { return true }
+            if !original.isEmpty, Set(original).isSubset(of: clause.words) { return true }
+            if !anchors.isEmpty && hasReferenceTarget && RecentRevisionEdit.isStandaloneReference(clause.text) {
+                return true
+            }
+            if replacesShortChoice, Self.words(in: clause.text) == proposed + ["instead"] { return true }
+            return allowsWeekdayFragment && Self.isWeekdayReplacement(original, proposed, clause: clause)
         }
-        let replacesShortChoice = old.wholeMatch(of: #/use [\p{L}\p{N}-]+[.!?]?/#.ignoresCase()) != nil &&
-            revised.wholeMatch(of: #/use [\p{L}\p{N}-]+[.!?]?/#.ignoresCase()) != nil &&
-            source.contains { Self.words(in: $0.text) == proposed + ["instead"] }
-        guard retainedContext || namesPreviousValue || replacesShortChoice else { return false }
-        if inserted.isEmpty {
-            return original != proposed && source.contains { Self.words(in: $0.text) == proposed }
-        }
-        return inserted.isSubset(of: source.reduce(into: Set<String>()) { $0.formUnion($1.words) })
     }
+
+    private static func isWeekdayReplacement(_ original: [String], _ proposed: [String], clause: Clause) -> Bool {
+        let oldDays = original.filter(weekdays.contains)
+        let newDays = proposed.filter(weekdays.contains)
+        return oldDays.count == 1 && newDays.count == 1 && oldDays != newDays &&
+            words(in: clause.text) == ["actually"] + newDays &&
+            original.filter { !weekdays.contains($0) } == proposed.filter { !weekdays.contains($0) }
+    }
+
+    static func namesWeekday(_ item: RevisionItem) -> Bool {
+        !weekdays.isDisjoint(with: words(in: item.text))
+    }
+
+    static func isShortChoice(_ item: RevisionItem) -> Bool {
+        item.text.wholeMatch(of: shortChoice) != nil
+    }
+
+    private static let shortChoice = #/use [\p{L}\p{N}-]+[.!?]?/#.ignoresCase()
 
     func referenceMatches(in items: [RevisionItem]) -> [Int] {
         let referenceWords: Set<String> = [
@@ -136,6 +173,16 @@ struct RevisionEvidence {
         return !words.isEmpty && clauses.contains {
             ($0.intent == .unspecified || $0.intent == .addition) &&
                 $0.text.localizedCaseInsensitiveContains(quote) && Set(words).isSubset(of: Self.words(in: quote))
+        }
+    }
+
+    func isDirectTask(_ text: String) -> Bool {
+        guard isEnglish, Self.isStandaloneErrand(text) else { return false }
+        let task = Self.words(in: text)
+        return clauses.contains { clause in
+            guard clause.intent == .addition || clause.intent == .unspecified else { return false }
+            let spoken = Self.words(in: clause.text)
+            return Array(spoken.suffix(task.count)) == task
         }
     }
 
@@ -321,12 +368,12 @@ struct RevisionEvidence {
             return .removal
         }
         if observationContent(text) != nil ||
-            text.range(of: #"(?i)^\W*(?:also\b|(?:and\s+)?(?:add|include|ask|assign)\b|and\b.*\b(?:as well|too)\W*$)"#,
+            text.range(of: #"(?i)^\W*(?:also\b|(?:and\s+)?(?:please\s+|(?:can|could|would) you\s+(?:also\s+)?)?(?:add|include|ask|assign)\b|(?:one|another|an) action item\b|and\b.*\b(?:as well|too)\W*$)"#,
                       options: .regularExpression) != nil {
             return .addition
         }
         if text.range(
-            of: #"(?i)^\W*(?:just to (?:repeat|confirm)|same\b|(?:leave|keep)\b.*\b(?:as is|where it is|the same|the deadline)\b)|\b(?:as planned|still (?:needs?|required|closes?|opens?))\b"#,
+            of: #"(?i)^\W*(?:just to (?:repeat|confirm)|same\b|(?:leave|keep)\b.*\b(?:as is|where it is|the same|the deadline)\b)|\b(?:as planned|still (?:needs?|required|closes?|opens?|shuts?))\b"#,
             options: .regularExpression
         ) != nil {
             return .confirmation
@@ -339,7 +386,16 @@ struct RevisionEvidence {
     private static func isStandalonePurchase(_ text: String) -> Bool {
         guard let verb = text.firstMatch(of: #/^(?:please )?([\p{L}]+)\s+/#.ignoresCase())?.1,
               purchaseVerbs.contains(verb.lowercased()) else { return false }
-        return text.firstMatch(of: #/\b(?:instead|rather than|replace|change|switch)\b/#.ignoresCase()) == nil
+        return !hasReplacementCue(text)
+    }
+
+    private static func isStandaloneErrand(_ text: String) -> Bool {
+        text.firstMatch(of: #/^(?:please )?(?:return|pick up|collect|clean|oil|check|pack|send|rinse)\b\s+\S/#.ignoresCase()) != nil &&
+            !hasReplacementCue(text)
+    }
+
+    private static func hasReplacementCue(_ text: String) -> Bool {
+        text.firstMatch(of: #/\b(?:instead|rather than|replace|change|switch)\b/#.ignoresCase()) != nil
     }
 
     private static let commonWords: Set<String> = [
@@ -348,9 +404,17 @@ struct RevisionEvidence {
             "this", "to", "use", "was", "we", "will", "with",
     ]
 
-    private static let scheduleWords: Set<String> = [
+    private static let weekdays: Set<String> = [
         "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
+    ]
+
+    private static let scheduleWords = weekdays.union([
         "today", "tomorrow", "morning", "afternoon", "evening", "night", "am", "pm",
+        "weekday", "weekdays", "weekend", "weekends", "noon", "midday", "midnight",
+    ])
+
+    private static let genericTargetWords: Set<String> = [
+        "before", "after", "until", "same", "still", "also", "instead", "pick", "up",
     ]
 
     private static func words(in text: String) -> [String] {

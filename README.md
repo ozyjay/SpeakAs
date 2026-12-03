@@ -57,6 +57,8 @@ SpeakAs creates the local file after the first recognised speech segment and app
 
 Run `bash ./scripts/smoke-test-model.sh` to check typed dictation with the on-device Apple Intelligence model. The suite runs 65 scenarios covering context, mixed requests, spoken corrections and long documents, including the live replays. To try a scenario in the app, paste each turn into the typed field as a single line. [Original scenarios](Tests/SpeakAsTests/TypedDictationScenarios.swift) · [Expanded scenarios](Tests/SpeakAsTests/ExpandedTypedDictationScenarios.swift)
 
+When correcting an existing point, name the item and the new value together. For example, “Move the kiln inspection to Thursday.” A reference like “make that Thursday” can use recent context when it identifies one item. You can also confirm an existing rule and add a separate exception, as in “The visitor counter still shuts at five on weekdays, but on public holidays it shuts at noon.”
+
 When you start a document with a longer English dictation, SpeakAs keeps whole sentences and attaches clearly signalled follow-up details to their bullets. Corrections to existing items use targeted replacements to preserve surrounding details. For example, changing a deadline from Tuesday at 3 pm to Wednesday afternoon can replace the old time as well as the day.
 
 Follow the [audio fixture guide](Tests/Fixtures/spoken-revision.md) to replay a recording.

@@ -194,6 +194,9 @@ final class RevisionCoreTests: XCTestCase {
             from: "Launch on Wednesday", to: "Launch on Thursday"
         ))
         XCTAssertTrue(RevisionEvidence("Green instead.").supportsCorrection(from: "Use blue", to: "Use green"))
+        XCTAssertFalse(RevisionEvidence("Green instead.").supportsCorrection(
+            from: "Use blue", to: "Use green", allowsShortChoice: false
+        ))
     }
 
     func testStandalonePurchaseIsEvidenceForAnAddition() {
@@ -208,11 +211,60 @@ final class RevisionCoreTests: XCTestCase {
     }
 
     func testInformationalQuestionsLeaveEditRequestsInTheInput() {
-        XCTAssertEqual(RevisionEvidence.removingInformationalQuestions(from: "What happened to the tea"), "")
-        XCTAssertEqual(RevisionEvidence.removingInformationalQuestions(from: "Can you add tea?"), "Can you add tea?")
+        XCTAssertEqual(RevisionEvidence.editableContent(in: "What happened to the tea"), "")
+        XCTAssertEqual(RevisionEvidence.editableContent(in: "Can you add tea?"), "Can you add tea?")
         XCTAssertEqual(
-            RevisionEvidence.removingInformationalQuestions(from: "What is on the list? Add tea."), "Add tea."
+            RevisionEvidence.editableContent(in: "What is on the list? Add tea."), "Add tea."
         )
+        XCTAssertEqual(RevisionEvidence.editableContent(in: "Is the frame detachable?"), "")
+        XCTAssertEqual(RevisionEvidence.editableContent(in: "What if the market gets cancelled?"), "")
+        XCTAssertEqual(RevisionEvidence.editableContent(in: "If it rains, open the side entrance."),
+                       "If it rains, open the side entrance.")
+    }
+
+    func testCorrectionsNeedATargetAndReplacementFromTheSameClause() {
+        let pickup = RevisionEvidence("Pick up the timber offcuts from the makerspace.")
+        XCTAssertFalse(pickup.supportsCorrection(from: "Pick up the cello from Cedar Music.",
+                                                to: "Pick up the timber offcuts from Cedar Music."))
+        XCTAssertTrue(pickup.isDirectTask("Pick up the timber offcuts from the makerspace."))
+        let returns = RevisionEvidence("Return the laptop to the library.")
+        XCTAssertFalse(returns.supportsCorrection(from: "Return the projector to the library.",
+                                                 to: "Return the laptop to the library."))
+        XCTAssertTrue(RevisionEvidence("Return the laptop to the library instead.").supportsCorrection(
+            from: "Return the projector to the library.", to: "Return the laptop to the library."
+        ))
+        let hours = RevisionEvidence("The visitor counter still shuts at five on weekdays, but on public holidays it shuts at noon.")
+        XCTAssertFalse(hours.supportsCorrection(from: "The visitor counter shuts at five on weekdays.",
+                                               to: "The visitor counter shuts at noon on weekdays."))
+        XCTAssertTrue(hours.supportsAddition("On public holidays it shuts at noon.", alongside: []))
+
+        let named = RevisionEvidence("Move the visitor counter closing time to noon. Staff finish at five.")
+        XCTAssertTrue(named.supportsCorrection(from: "The visitor counter shuts at five on weekdays.",
+                                              to: "The visitor counter shuts at noon on weekdays."))
+        let separate = RevisionEvidence("The visitor counter closes after school. The public library closes at noon.")
+        XCTAssertFalse(separate.supportsCorrection(from: "The visitor counter shuts at five on weekdays.",
+                                                  to: "The visitor counter shuts at noon on weekdays."))
+        let reference = RevisionEvidence("Actually make that by eight.")
+        XCTAssertFalse(reference.supportsCorrection(from: "Unlock the rehearsal room by seven.",
+                                                   to: "Unlock the rehearsal room by eight."))
+        XCTAssertTrue(reference.supportsCorrection(from: "Unlock the rehearsal room by seven.",
+                                                  to: "Unlock the rehearsal room by eight.", hasReferenceTarget: true))
+    }
+
+    func testNegatedEditLeavesTheIndependentAddition() {
+        XCTAssertEqual(RevisionEvidence.editableContent(in: "Don't remove the ramp entrance requirement."), "")
+        XCTAssertEqual(
+            RevisionEvidence.editableContent(in: "Don't remove the ramp entrance requirement. Add a sign at the bus stop."),
+            "Add a sign at the bus stop."
+        )
+        XCTAssertEqual(RevisionEvidence.editableContent(in: "Don't remove the ramp requirement, but add a sign."),
+                       "add a sign.")
+        XCTAssertEqual(RevisionEvidence.editableContent(in: "Don't move the ladder until the paint dries."),
+                       "Don't move the ladder until the paint dries.")
+        let request = RevisionEvidence("Could you add a task to check the radios?")
+        XCTAssertFalse(request.supportsCorrection(from: "Pack the first-aid kit.",
+                                                 to: "Pack the first-aid kit and check the radios."))
+        XCTAssertTrue(request.supportsReviewedAddition("Check the radios", quote: "check the radios"))
     }
 
     func testAnExplicitDaypartReplacesTheOldClockTime() throws {
