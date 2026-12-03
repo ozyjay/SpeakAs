@@ -17,6 +17,11 @@ final class Capture: ObservableObject {
     @Published private(set) var insertionIssue: String?
     @Published var listening = false
     @Published var processing = false
+    @Published private(set) var pendingCount = 0
+    @Published private(set) var usesMVP2: Bool?
+    @Published var preferMVP2: Bool {
+        didSet { defaults.set(preferMVP2, forKey: Self.mvp2Preference) }
+    }
     @Published var liveInsertion = false {
         didSet {
             if !liveInsertion {
@@ -26,13 +31,25 @@ final class Capture: ObservableObject {
         }
     }
     @Published var typed = ""
+    private static let mvp2Preference = "UseMVP2ForNewDocuments"
+    private let defaults: UserDefaults
     private var engine = AVAudioEngine()
     private let recognizer = SFSpeechRecognizer(locale: .current)
     private let dictationLog = DictationLog.developmentLog()
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var recognition: SFSpeechRecognitionTask?
     private var timer: Task<Void, Never>?
-    private var queue = RevisionQueue()
+    private struct Work {
+        let sources: [RevisionSource]
+        let presentation: RevisionPresentation
+    }
+
+    private var queue: [Work] = []
+    private var inFlight: Work?
+    private var blocked = false
+    private var nextSourceID = 1
+    private var semantic = SemanticSession()
+    private let semanticRevision: SemanticRevision
     private var worker: Task<Void, Never>?
     private var target: ManagedTarget?
     private var generation = UUID()
@@ -43,6 +60,12 @@ final class Capture: ObservableObject {
     private var starting = false
     private var tapInstalled = false
 
+    init(defaults: UserDefaults = .standard, inference: any SemanticInference = LocalSemanticInference()) {
+        self.defaults = defaults
+        preferMVP2 = defaults.bool(forKey: Self.mvp2Preference)
+        semanticRevision = SemanticRevision(inference: inference)
+    }
+
     func toggle() { if listening { stop() } else if !starting { Task { await start() } } }
     func start() async {
         guard !starting, !listening, !processing else {
@@ -51,7 +74,9 @@ final class Capture: ObservableObject {
         }
         Diagnostics.capture.notice("Capture requested (live insertion: \(self.liveInsertion))")
         starting = true; defer { starting = false }
-        guard case .available = SystemLanguageModel.default.availability else {
+        let captureGeneration = generation
+        let useMVP2 = usesMVP2 ?? preferMVP2
+        if !useMVP2, SystemLanguageModel.default.availability != .available {
             Diagnostics.capture.warning("Capture blocked: local model unavailable")
             status = "Enable Apple Intelligence and wait for its model to become available."
             return
@@ -67,12 +92,15 @@ final class Capture: ObservableObject {
         }
         pinInsertionTarget { try ManagedTarget() }
         let speech = await withCheckedContinuation { continuation in SFSpeechRecognizer.requestAuthorization { continuation.resume(returning: $0) } }
-        guard speech == .authorized, await AVCaptureDevice.requestAccess(for: .audio) else {
+        let allowed = speech == .authorized ? await AVCaptureDevice.requestAccess(for: .audio) : false
+        guard generation == captureGeneration else { return }
+        guard allowed else {
             target = nil
             Diagnostics.capture.warning("Capture blocked: microphone or speech permission denied")
             status = "Microphone or speech permission denied."
             return
         }
+        usesMVP2 = useMVP2
         activePresentation = presentation
         listening = true
         beginSegment()
@@ -140,7 +168,7 @@ final class Capture: ObservableObject {
             } catch {
                 Diagnostics.capture.error("Could not write the development dictation log")
             }
-            enqueue(phrase)
+            enqueue([source(phrase, origin: .legacySegment)])
         }
         if restart && listening { beginSegment() } else { listening = false }
     }
@@ -153,33 +181,82 @@ final class Capture: ObservableObject {
         }
         let phrase = typed.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !phrase.isEmpty else { return }
+        if (usesMVP2 ?? preferMVP2) && atBacklogLimit {
+            status = "Pending input is full. Retry or copy pending input before clearing."
+            return
+        }
+        usesMVP2 = usesMVP2 ?? preferMVP2
         activePresentation = presentation
         typed = ""
-        enqueue(phrase)
+        enqueue([source(phrase, origin: .typed)])
     }
-    private func enqueue(_ phrase: String) {
-        queue.append(phrase)
+
+    private func source(_ text: String, origin: RevisionSource.Origin) -> RevisionSource {
+        defer { nextSourceID += 1 }
+        return RevisionSource(id: nextSourceID, origin: origin, text: text)
+    }
+
+    private var pendingSources: [RevisionSource] {
+        (inFlight?.sources ?? []) + queue.flatMap(\.sources) + semantic.deferred.map(\.source)
+    }
+
+    private var atBacklogLimit: Bool {
+        let sources = pendingSources
+        return sources.count >= 32 || sources.reduce(0, { $0 + $1.text.utf8.count }) >= 16_384
+    }
+
+    private func updatePendingCount() { pendingCount = pendingSources.count }
+
+    private func enqueue(_ sources: [RevisionSource]) {
+        guard !sources.isEmpty, let presentation = activePresentation else { return }
+        queue.append(Work(sources: sources, presentation: presentation))
+        updatePendingCount()
         startWorkerIfNeeded()
     }
+
     private func startWorkerIfNeeded() {
-        guard worker == nil, !queue.isEmpty, let presentation = activePresentation else { return }
+        guard worker == nil, !blocked, !queue.isEmpty else { return }
         let id = generation; processing = true
         worker = Task { [weak self] in
             guard let self else { return }
-            while !Task.isCancelled, self.generation == id, let phrase = self.queue.popFirst() {
+            while !Task.isCancelled, self.generation == id, !self.queue.isEmpty {
+                let work = self.queue.removeFirst()
+                self.inFlight = work
                 let previous = self.revision
                 do {
-                    let next = try await RevisionEngine.revise(previous, with: phrase, presentation: presentation) {
+                    if self.usesMVP2 == true {
+                        let base = self.semantic
+                        let result = try await self.semanticRevision.revise(
+                            previous, session: base, batch: work.sources, presentation: work.presentation
+                        )
+                        guard !Task.isCancelled, self.generation == id, self.semantic.stamp == base.stamp else { return }
+                        self.semantic = result.session
+                        if result.session.deferred.count > base.deferred.count {
+                            self.status = "Some input needs clarification. Name the item to change."
+                        } else if result.session.deferred.isEmpty && !base.deferred.isEmpty {
+                            self.status = self.listening ? "Listening…" : "Ready"
+                        }
+                        self.commitRevision(result.snapshot)
+                    } else {
+                        let next = try await RevisionEngine.revise(
+                            previous, with: work.sources[0].text, presentation: work.presentation
+                        ) {
+                            guard !Task.isCancelled, self.generation == id else { return }
+                            self.status = "Several items match. Name the item to change."
+                        }
                         guard !Task.isCancelled, self.generation == id else { return }
-                        self.status = "Several items match. Name the item to change."
+                        self.commitRevision(next)
                     }
-                    guard !Task.isCancelled, self.generation == id else { return }
-                    self.commitRevision(next)
+                    self.inFlight = nil
+                    self.updatePendingCount()
                 } catch {
                     guard !Task.isCancelled, self.generation == id else { return }
-                    self.queue.requeueFront(phrase)
-                    Diagnostics.capture.warning("Document revision failed; phrase retained for retry")
-                    self.status = "Revision failed: \(error.localizedDescription). Retry or clear."
+                    self.queue.insert(work, at: 0)
+                    self.inFlight = nil
+                    self.blocked = true
+                    self.updatePendingCount()
+                    Diagnostics.capture.warning("Document revision failed; input retained for retry")
+                    self.status = "Revision failed. \(error.localizedDescription). Retry or copy pending input."
                     break
                 }
             }
@@ -232,20 +309,41 @@ final class Capture: ObservableObject {
         Diagnostics.insertion.warning("Insertion stopped: \(failure.rawValue, privacy: .public)")
     }
 
-    func retry() { guard !processing, !queue.isEmpty else { return }; startWorkerIfNeeded() }
+    func retry() {
+        guard !processing, !queue.isEmpty else { return }
+        blocked = false
+        status = listening ? "Listening…" : "Finishing…"
+        startWorkerIfNeeded()
+    }
     func copy() { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(output, forType: .string); status = "Copied" }
+    func copyPending() {
+        let text = pendingSources.sorted(by: { $0.id < $1.id }).map(\.text).joined(separator: "\n")
+        guard !text.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+
     func undo() {
-        guard !listening, !processing, let previous = history.undo() else { return }
+        guard !listening, !processing, var previous = history.undo() else { return }
+        if usesMVP2 == true {
+            previous.document.reserveIDs(from: revision.document)
+            semantic.advanceRevision()
+        }
         revision = previous
         publishOutput(previous.output)
     }
     func clear() {
-        guard !starting else { return }
         if listening { stop() }
         generation = UUID()
         worker?.cancel()
         worker = nil
         queue.removeAll()
+        inFlight = nil
+        blocked = false
+        nextSourceID = 1
+        semantic = SemanticSession()
+        usesMVP2 = nil
+        updatePendingCount()
         processing = false
         history.removeAll()
         revision = RevisionSnapshot()
@@ -298,6 +396,10 @@ private struct CapturePanel: View {
                 Text("Speak freely. Capture in any form.").foregroundStyle(.secondary)
                 Picker("Format", selection: $capture.format) { ForEach(CaptureFormat.allCases) { Text($0.rawValue).tag($0) } }.disabled(capture.listening || capture.processing)
                 if capture.format == .custom { TextField("Format instructions", text: $capture.custom).disabled(capture.listening || capture.processing) }
+                Toggle("Use MVP2 for new documents", isOn: $capture.preferMVP2)
+                if let active = capture.usesMVP2, active != capture.preferMVP2 {
+                    Text("Revision engine changes after Clear.").font(.caption)
+                }
                 Toggle("Live insertion (experimental)", isOn: $capture.liveInsertion).disabled(capture.listening || capture.processing)
                 Button("Request Accessibility permission") { AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary) }
                 Button(capture.listening ? "Stop listening" : "Start listening") { capture.toggle() }.disabled(capture.processing && !capture.listening)
@@ -309,6 +411,9 @@ private struct CapturePanel: View {
                 ScrollView { Text(capture.output.isEmpty ? "Your captured content appears here." : capture.output).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled) }.frame(minHeight: 130, maxHeight: 280)
                 HStack { TextField("Or type a phrase to test", text: $capture.typed).onSubmit { capture.submitTyped() }; Button("Apply") { capture.submitTyped() }.disabled(capture.listening || capture.processing) }
                 HStack { Button("Copy") { capture.copy() }; Button("Undo") { capture.undo() }.disabled(capture.listening || capture.processing); Button("Retry") { capture.retry() }; Button("Clear") { capture.clear() } }
+                if capture.pendingCount > 0, capture.usesMVP2 == true {
+                    Button("Copy pending input (\(capture.pendingCount))") { capture.copyPending() }
+                }
                 Button("Quit") { NSApplication.shared.terminate(nil) }
             }.padding().frame(width: 390)
     }

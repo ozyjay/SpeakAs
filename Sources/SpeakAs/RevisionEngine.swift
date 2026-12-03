@@ -128,7 +128,7 @@ struct DocumentReview {
 }
 
 enum RevisionEngine {
-    private static let pointInstructions = """
+    static let pointInstructions = """
     Write one complete note per independent decision or requirement, and one action per assignment.
     Carry over every stated condition, exception, reason, owner, quantity and deadline, even when said later.
     Example: "Nico should call the vendor by noon. Call only after the invoice arrives. The shop opens at ten."
@@ -136,7 +136,7 @@ enum RevisionEngine {
     Skip filler. Use only what the speaker said and drop values they immediately correct.
     """
 
-    private static let correctionInstructions = """
+    static let correctionInstructions = """
     Apply the dictation to the numbered document. List only changes. Skip filler and restated points.
     Correct an item by replacing exact words from it with the new words. Keep the old span short.
     For example, change "Friday" to "Monday" when the speaker moves a deadline, leaving the rest of the item alone.
@@ -452,7 +452,7 @@ enum RevisionEngine {
         return .update(id: item.id, text: item.text.replacingCharacters(in: range, with: correction.newWords))
     }
 
-    private static func render(
+    static func render(
         _ document: RevisionDocument,
         presentation: RevisionPresentation,
         model: SystemLanguageModel
