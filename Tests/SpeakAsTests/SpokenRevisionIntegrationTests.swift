@@ -4,6 +4,62 @@ import XCTest
 @testable import SpeakAs
 
 final class SpokenRevisionIntegrationTests: XCTestCase {
+    func testStreamedRecordingDrainsFinalSpansInOrder() async throws {
+        try XCTSkipUnless(
+            ProcessInfo.processInfo.environment["SPEAKAS_TEST_AUDIO"] == "1",
+            "Set SPEAKAS_TEST_AUDIO=1 to replay audio through the streaming speech input."
+        )
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/monday_wednesday_test1.m4a")
+        let file = try AVAudioFile(forReading: url)
+        let installed = try await installedTranscriber()
+        let transcriber = try XCTUnwrap(installed)
+        let compatible = await SpeechAnalyzer.bestAvailableAudioFormat(
+            compatibleWith: [transcriber], considering: file.processingFormat
+        )
+        let format = try XCTUnwrap(compatible)
+        let analyzer = SpeechAnalyzer(modules: [transcriber])
+        try await analyzer.prepareToAnalyze(in: format)
+        let (stream, continuation) = AsyncStream<AnalyzerInput>.makeStream(bufferingPolicy: .bufferingOldest(64))
+        let feed = try AudioFeed(input: file.processingFormat, output: format, continuation: continuation) {}
+        let results = Task {
+            var timeline = SpeechTimeline()
+            var sources: [String] = []
+            for try await result in transcriber.results {
+                let span = SpeechSpan(range: result.range, finalizationTime: result.resultsFinalizationTime,
+                                      text: String(result.text.characters), isFinal: result.isFinal)
+                if let text = timeline.receive(span), !text.isEmpty { sources.append(text) }
+            }
+            return sources.joined(separator: " ")
+        }
+        let producer = Task {
+            defer { continuation.finish() }
+            let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 4096))
+            while file.framePosition < file.length && feed.failure == nil {
+                try file.read(into: buffer)
+                guard buffer.frameLength > 0 else { break }
+                feed.receive(buffer)
+                // Replay faster than real time while the bounded stream drains.
+                try await Task.sleep(for: .milliseconds(12))
+            }
+        }
+        do {
+            let end = try await analyzer.analyzeSequence(stream)
+            try await producer.value
+            try await analyzer.finalizeAndFinish(through: XCTUnwrap(end))
+            let transcript = normalised(try await results.value)
+            for word in ["monday", "wednesday", "dark mode", "green", "offline", "priya", "tuesday"] {
+                XCTAssertTrue(transcript.contains(word), "Streaming transcript missed \(word)")
+            }
+            XCTAssertNil(feed.failure)
+        } catch {
+            producer.cancel()
+            results.cancel()
+            await analyzer.cancelAndFinishNow()
+            throw error
+        }
+    }
+
     func testRecordedSpeechRevisesDocument() async throws {
         try XCTSkipUnless(
             ProcessInfo.processInfo.environment["SPEAKAS_TEST_AUDIO"] == "1",
@@ -53,11 +109,29 @@ final class SpokenRevisionIntegrationTests: XCTestCase {
             expected[1] + ["dark mode", "priya", "tuesday"],
         ]
         var snapshot = RevisionSnapshot()
+        let evaluateMVP2 = ProcessInfo.processInfo.environment["SPEAKAS_TEST_MVP2"] == "1"
+        var candidate = RevisionSnapshot()
+        var semantic = SemanticSession()
         var darkMode: RevisionItem?
         var themeID: Int?
         for (index, phrase) in phrases.enumerated() {
             let previous = snapshot
             snapshot = try await RevisionEngine.revise(snapshot, with: phrase, presentation: presentation)
+            if evaluateMVP2 {
+                (candidate, semantic) = try await SemanticRevision(inference: TracingSemanticInference()).revise(
+                    candidate, session: semantic,
+                    batch: [RevisionSource(id: index + 1, origin: .finalSpeech, text: phrase)],
+                    presentation: presentation
+                )
+                let candidateWords = normalised(candidate.output)
+                for term in checkpoints[index] {
+                    XCTAssertTrue(candidateWords.contains(term), "MVP2 speech checkpoint \(index + 1) lost \(term)")
+                }
+                if index > 0 {
+                    XCTAssertFalse(candidateWords.contains("monday"))
+                    XCTAssertFalse(candidateWords.contains("blue"))
+                }
+            }
             let words = normalised(snapshot.output)
             print("Revision checkpoint \(index + 1): \(snapshot.output)")
             for term in checkpoints[index] {

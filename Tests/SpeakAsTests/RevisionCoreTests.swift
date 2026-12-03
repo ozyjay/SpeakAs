@@ -63,7 +63,7 @@ final class RevisionCoreTests: XCTestCase {
     }
 
     func testQueueRequeuesFailureAheadOfLaterPhrases() {
-        var queue = RevisionQueue()
+        var queue = RevisionQueue<String>()
         queue.append("first")
         queue.append("second")
 

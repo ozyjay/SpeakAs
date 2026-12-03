@@ -17,6 +17,10 @@ final class Capture: ObservableObject {
     @Published private(set) var insertionIssue: String?
     @Published var listening = false
     @Published var processing = false
+    @Published private(set) var drainingSpeech = false
+    @Published private(set) var speechIssue: String?
+    @Published private(set) var canInstallSpeechAsset = false
+    @Published private(set) var installingSpeechAsset = false
     @Published private(set) var pendingCount = 0
     @Published private(set) var usesMVP2: Bool?
     @Published var preferMVP2: Bool {
@@ -39,12 +43,18 @@ final class Capture: ObservableObject {
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var recognition: SFSpeechRecognitionTask?
     private var timer: Task<Void, Never>?
+    private var analyzerCapture: AnalyzerCapture?
+    private var timeline = SpeechTimeline()
+    private var adaptive = AdaptiveRevisionBuffer()
+    private var revisionTimer: Task<Void, Never>?
+    private var missingAsset: SpeechTranscriber?
+    private var useLegacyNextTime = false
     private struct Work {
         let sources: [RevisionSource]
         let presentation: RevisionPresentation
     }
 
-    private var queue: [Work] = []
+    private var queue = RevisionQueue<Work>()
     private var inFlight: Work?
     private var blocked = false
     private var nextSourceID = 1
@@ -66,9 +76,9 @@ final class Capture: ObservableObject {
         semanticRevision = SemanticRevision(inference: inference)
     }
 
-    func toggle() { if listening { stop() } else if !starting { Task { await start() } } }
+    func toggle() { if listening { stop() } else if !starting && !drainingSpeech { Task { await start() } } }
     func start() async {
-        guard !starting, !listening, !processing else {
+        guard !starting, !listening, !drainingSpeech, !processing else {
             Diagnostics.capture.info("Capture start ignored while busy")
             return
         }
@@ -76,28 +86,78 @@ final class Capture: ObservableObject {
         starting = true; defer { starting = false }
         let captureGeneration = generation
         let useMVP2 = usesMVP2 ?? preferMVP2
+        speechIssue = nil
         if !useMVP2, SystemLanguageModel.default.availability != .available {
             Diagnostics.capture.warning("Capture blocked: local model unavailable")
             status = "Enable Apple Intelligence and wait for its model to become available."
-            return
-        }
-        guard let recognizer, recognizer.supportsOnDeviceRecognition, recognizer.isAvailable else {
-            Diagnostics.capture.warning("Capture blocked: on-device speech recognition unavailable")
-            status = "On-device speech recognition unavailable for this locale."
             return
         }
         guard let presentation = RevisionPresentation(format: format, custom: custom) else {
             status = "Enter custom format instructions."
             return
         }
+        if useMVP2 && atBacklogLimit {
+            status = "Pending input is full. Retry or copy pending input before clearing."
+            return
+        }
         pinInsertionTarget { try ManagedTarget() }
-        let speech = await withCheckedContinuation { continuation in SFSpeechRecognizer.requestAuthorization { continuation.resume(returning: $0) } }
-        let allowed = speech == .authorized ? await AVCaptureDevice.requestAccess(for: .audio) : false
+        let microphone = await AVCaptureDevice.requestAccess(for: .audio)
         guard generation == captureGeneration else { return }
-        guard allowed else {
+        guard microphone else {
             target = nil
-            Diagnostics.capture.warning("Capture blocked: microphone or speech permission denied")
-            status = "Microphone or speech permission denied."
+            status = "Microphone permission denied. Use typed input or allow it in System Settings."
+            return
+        }
+        if useMVP2 && !useLegacyNextTime {
+            let support = await AnalyzerSupport.check(locale: .current)
+            guard generation == captureGeneration else { return }
+            missingAsset = nil
+            canInstallSpeechAsset = false
+            switch support {
+            case .installed(let transcriber):
+                let path = AnalyzerCapture(transcriber: transcriber)
+                let id = UUID()
+                recognitionID = id
+                analyzerCapture = path
+                timeline = SpeechTimeline()
+                activePresentation = presentation
+                let previousEngine = usesMVP2
+                usesMVP2 = true
+                do {
+                    try await path.start(
+                        onResult: { [weak self] result in self?.receiveSpeech(result, id: id) },
+                        onEnd: { [weak self] failure in self?.endAnalyzer(id: id, failure: failure) },
+                        isCurrent: { self.generation == captureGeneration && self.recognitionID == id }
+                    )
+                    guard generation == captureGeneration, recognitionID == id else { return }
+                    listening = true
+                    status = "Listening…"
+                    return
+                } catch {
+                    guard generation == captureGeneration else { return }
+                    analyzerCapture = nil
+                    usesMVP2 = previousEngine
+                    speechIssue = "SpeechAnalyzer could not start. Trying on-device legacy recognition."
+                }
+            case .needsAsset(let transcriber):
+                missingAsset = transcriber
+                canInstallSpeechAsset = true
+                speechIssue = "Install the Apple speech asset to use SpeechAnalyzer."
+            case .unavailable:
+                speechIssue = "SpeechAnalyzer is unavailable for this device or locale."
+            }
+        }
+        useLegacyNextTime = false
+        guard let recognizer, recognizer.supportsOnDeviceRecognition, recognizer.isAvailable else {
+            target = nil
+            status = "On-device speech recognition is unavailable. Use typed input."
+            return
+        }
+        let speech = await withCheckedContinuation { continuation in SFSpeechRecognizer.requestAuthorization { continuation.resume(returning: $0) } }
+        guard generation == captureGeneration else { return }
+        guard speech == .authorized else {
+            target = nil
+            status = "Speech recognition permission denied. Use typed input or allow it in System Settings."
             return
         }
         usesMVP2 = useMVP2
@@ -105,6 +165,91 @@ final class Capture: ObservableObject {
         listening = true
         beginSegment()
     }
+
+    func installSpeechAsset() async {
+        guard let missingAsset, !installingSpeechAsset, !listening, !drainingSpeech else { return }
+        installingSpeechAsset = true
+        defer { installingSpeechAsset = false }
+        do {
+            if let request = try await AssetInventory.assetInstallationRequest(supporting: [missingAsset]) {
+                try await request.downloadAndInstall()
+            }
+            guard await AssetInventory.status(forModules: [missingAsset]) == .installed else {
+                speechIssue = "The Apple speech asset is unavailable. Try installing it again."
+                return
+            }
+            self.missingAsset = nil
+            canInstallSpeechAsset = false
+            speechIssue = "Speech asset installed for the next recording."
+        } catch {
+            speechIssue = "Apple speech asset installation failed. Try again or use typed input."
+        }
+    }
+
+    private func receiveSpeech(_ span: SpeechSpan, id: UUID) {
+        guard recognitionID == id, analyzerCapture != nil else { return }
+        let previousPreview = timeline.preview
+        let final = timeline.receive(span)
+        transcript = timeline.preview
+        if let final, !final.isEmpty {
+            recordSpeech(final)
+            let texts = final.utf8.count > SemanticRequest.inputBytes ? RevisionEvidence.sentences(in: final) : [final]
+            for text in texts.isEmpty ? [final] : texts {
+                let accepted = source(text, origin: .finalSpeech)
+                if adaptive.wouldOverflow(with: accepted) { flushAdaptive() }
+                adaptive.append(accepted, at: .now)
+            }
+            updatePendingCount()
+            if atBacklogLimit && !drainingSpeech {
+                speechIssue = "Capture stopped at the pending input limit. You can copy the retained input."
+                stop()
+            }
+        } else if previousPreview != transcript && !span.isFinal {
+            adaptive.schedule(at: .now, preview: transcript)
+        }
+        if !drainingSpeech { scheduleAdaptive(id: id) }
+    }
+
+    private func scheduleAdaptive(id: UUID) {
+        revisionTimer?.cancel()
+        guard let deadline = adaptive.deadline else { return }
+        let clock = ContinuousClock()
+        revisionTimer = Task { [weak self] in
+            try? await clock.sleep(until: deadline)
+            guard !Task.isCancelled, let self, self.recognitionID == id else { return }
+            self.flushAdaptive()
+        }
+    }
+
+    private func flushAdaptive() {
+        revisionTimer?.cancel()
+        revisionTimer = nil
+        enqueue(adaptive.take())
+    }
+
+    private func endAnalyzer(id: UUID, failure: AnalyzerCaptureFailure?) {
+        guard recognitionID == id, analyzerCapture != nil else { return }
+        analyzerCapture = nil
+        recognitionID = UUID()
+        listening = false
+        drainingSpeech = false
+        transcript = ""
+        flushAdaptive()
+        if let failure {
+            useLegacyNextTime = true
+            speechIssue = "\(failure.localizedDescription) Start again to try on-device legacy recognition."
+        }
+        if !blocked { status = processing ? "Finishing…" : "Ready" }
+    }
+
+    private func recordSpeech(_ text: String) {
+        do {
+            try dictationLog?.append(text)
+        } catch {
+            Diagnostics.capture.error("Could not write the development dictation log")
+        }
+    }
+
     private func beginSegment() {
         guard listening, let recognizer else { return }
         let id = UUID(); recognitionID = id
@@ -113,6 +258,7 @@ final class Capture: ObservableObject {
         let input = engine.inputNode
         let audioFormat = input.outputFormat(forBus: 0)
         guard audioFormat.sampleRate > 0, audioFormat.channelCount > 0 else {
+            request = nil
             Diagnostics.capture.warning("No usable microphone input")
             listening = false
             status = "No usable microphone input."
@@ -157,24 +303,49 @@ final class Capture: ObservableObject {
         }
     }
     private func finishSegment(restart: Bool) {
-        recognitionID = UUID(); timer?.cancel(); timer = nil
-        engine.stop(); if tapInstalled { engine.inputNode.removeTap(onBus: 0); tapInstalled = false }
-        request?.endAudio(); recognition?.cancel(); request = nil; recognition = nil
+        discardLegacySegment()
         let phrase = transcript.trimmingCharacters(in: .whitespacesAndNewlines); transcript = ""
         Diagnostics.capture.info("Speech segment ended (recognised speech: \(!phrase.isEmpty), restart: \(restart))")
         if !phrase.isEmpty {
-            do {
-                try dictationLog?.append(phrase)
-            } catch {
-                Diagnostics.capture.error("Could not write the development dictation log")
-            }
+            recordSpeech(phrase)
             enqueue([source(phrase, origin: .legacySegment)])
+        }
+        if usesMVP2 == true && atBacklogLimit {
+            listening = false
+            speechIssue = "Capture stopped at the pending input limit. You can copy the retained input."
         }
         if restart && listening { beginSegment() } else { listening = false }
     }
-    func stop() { guard listening else { return }; finishSegment(restart: false); status = processing ? "Finishing…" : "Ready" }
+
+    private func discardLegacySegment() {
+        recognitionID = UUID()
+        timer?.cancel()
+        timer = nil
+        engine.stop()
+        if tapInstalled {
+            engine.inputNode.removeTap(onBus: 0)
+            tapInstalled = false
+        }
+        request?.endAudio()
+        recognition?.cancel()
+        request = nil
+        recognition = nil
+    }
+    func stop() {
+        guard listening else { return }
+        if let analyzerCapture {
+            listening = false
+            drainingSpeech = true
+            revisionTimer?.cancel()
+            analyzerCapture.stop()
+        } else {
+            finishSegment(restart: false)
+        }
+        if !blocked { status = processing || drainingSpeech ? "Finishing…" : "Ready" }
+    }
+
     func submitTyped() {
-        guard !starting, !listening else { return }
+        guard !starting, !listening, !drainingSpeech else { return }
         guard let presentation = RevisionPresentation(format: format, custom: custom) else {
             status = "Enter custom format instructions."
             return
@@ -197,7 +368,7 @@ final class Capture: ObservableObject {
     }
 
     private var pendingSources: [RevisionSource] {
-        (inFlight?.sources ?? []) + queue.flatMap(\.sources) + semantic.deferred.map(\.source)
+        (inFlight?.sources ?? []) + queue.entries.flatMap(\.sources) + adaptive.sources + semantic.deferred.map(\.source)
     }
 
     private var atBacklogLimit: Bool {
@@ -219,8 +390,7 @@ final class Capture: ObservableObject {
         let id = generation; processing = true
         worker = Task { [weak self] in
             guard let self else { return }
-            while !Task.isCancelled, self.generation == id, !self.queue.isEmpty {
-                let work = self.queue.removeFirst()
+            while !Task.isCancelled, self.generation == id, let work = self.queue.popFirst() {
                 self.inFlight = work
                 let previous = self.revision
                 do {
@@ -251,19 +421,19 @@ final class Capture: ObservableObject {
                     self.updatePendingCount()
                 } catch {
                     guard !Task.isCancelled, self.generation == id else { return }
-                    self.queue.insert(work, at: 0)
+                    self.queue.requeueFront(work)
                     self.inFlight = nil
                     self.blocked = true
                     self.updatePendingCount()
                     Diagnostics.capture.warning("Document revision failed; input retained for retry")
-                    self.status = "Revision failed. \(error.localizedDescription). Retry or copy pending input."
+                    self.status = "Revision failed. \(error.localizedDescription) Retry or copy pending input."
                     break
                 }
             }
             if self.generation == id {
                 self.processing = false
                 self.worker = nil
-                if !self.listening, self.status == "Finishing…" { self.status = "Ready" }
+                if !self.listening, !self.drainingSpeech, self.status == "Finishing…" { self.status = "Ready" }
             }
         }
     }
@@ -324,7 +494,7 @@ final class Capture: ObservableObject {
     }
 
     func undo() {
-        guard !listening, !processing, var previous = history.undo() else { return }
+        guard !listening, !drainingSpeech, !processing, var previous = history.undo() else { return }
         if usesMVP2 == true {
             previous.document.reserveIDs(from: revision.document)
             semantic.advanceRevision()
@@ -333,8 +503,19 @@ final class Capture: ObservableObject {
         publishOutput(previous.output)
     }
     func clear() {
-        if listening { stop() }
         generation = UUID()
+        recognitionID = UUID()
+        if let analyzerCapture {
+            analyzerCapture.cancel()
+            self.analyzerCapture = nil
+        } else if listening { discardLegacySegment() }
+        listening = false
+        drainingSpeech = false
+        timeline = SpeechTimeline()
+        adaptive = AdaptiveRevisionBuffer()
+        revisionTimer?.cancel()
+        revisionTimer = nil
+        useLegacyNextTime = false
         worker?.cancel()
         worker = nil
         queue.removeAll()
@@ -350,7 +531,9 @@ final class Capture: ObservableObject {
         activePresentation = nil
         target = nil
         insertionIssue = nil
+        speechIssue = nil
         output = ""
+        typed = ""
         transcript = ""
         status = "Ready"
     }
@@ -394,23 +577,31 @@ private struct CapturePanel: View {
             VStack(alignment: .leading, spacing: 10) {
                 Text("SpeakAs").font(.title2.bold())
                 Text("Speak freely. Capture in any form.").foregroundStyle(.secondary)
-                Picker("Format", selection: $capture.format) { ForEach(CaptureFormat.allCases) { Text($0.rawValue).tag($0) } }.disabled(capture.listening || capture.processing)
-                if capture.format == .custom { TextField("Format instructions", text: $capture.custom).disabled(capture.listening || capture.processing) }
+                Picker("Format", selection: $capture.format) { ForEach(CaptureFormat.allCases) { Text($0.rawValue).tag($0) } }.disabled(capture.listening || capture.drainingSpeech || capture.processing)
+                if capture.format == .custom { TextField("Format instructions", text: $capture.custom).disabled(capture.listening || capture.drainingSpeech || capture.processing) }
                 Toggle("Use MVP2 for new documents", isOn: $capture.preferMVP2)
                 if let active = capture.usesMVP2, active != capture.preferMVP2 {
                     Text("Revision engine changes after Clear.").font(.caption)
                 }
-                Toggle("Live insertion (experimental)", isOn: $capture.liveInsertion).disabled(capture.listening || capture.processing)
+                Toggle("Live insertion (experimental)", isOn: $capture.liveInsertion).disabled(capture.listening || capture.drainingSpeech || capture.processing)
                 Button("Request Accessibility permission") { AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary) }
-                Button(capture.listening ? "Stop listening" : "Start listening") { capture.toggle() }.disabled(capture.processing && !capture.listening)
+                Button(capture.listening ? "Stop listening" : "Start listening") { capture.toggle() }
+                    .disabled(capture.drainingSpeech || (capture.processing && !capture.listening))
+                if capture.canInstallSpeechAsset {
+                    Button(capture.installingSpeechAsset ? "Installing speech asset…" : "Install speech asset") {
+                        Task { await capture.installSpeechAsset() }
+                    }
+                    .disabled(capture.installingSpeechAsset || capture.listening || capture.drainingSpeech)
+                }
                 Text(capture.shortcutError ?? "Shortcut: \(GlobalShortcut.label) (start from target app)").font(.caption)
                 Text(capture.status).font(.caption).foregroundStyle(.secondary)
+                if let issue = capture.speechIssue { Text(issue).font(.caption).foregroundStyle(.secondary) }
                 if let issue = capture.insertionIssue { Text(issue).font(.caption).foregroundStyle(.secondary) }
-                if capture.processing { ProgressView().controlSize(.small) }
+                if capture.processing || capture.drainingSpeech { ProgressView().controlSize(.small) }
                 Text(capture.transcript).foregroundStyle(.secondary).font(.caption)
                 ScrollView { Text(capture.output.isEmpty ? "Your captured content appears here." : capture.output).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled) }.frame(minHeight: 130, maxHeight: 280)
-                HStack { TextField("Or type a phrase to test", text: $capture.typed).onSubmit { capture.submitTyped() }; Button("Apply") { capture.submitTyped() }.disabled(capture.listening || capture.processing) }
-                HStack { Button("Copy") { capture.copy() }; Button("Undo") { capture.undo() }.disabled(capture.listening || capture.processing); Button("Retry") { capture.retry() }; Button("Clear") { capture.clear() } }
+                HStack { TextField("Or type a phrase to test", text: $capture.typed).onSubmit { capture.submitTyped() }; Button("Apply") { capture.submitTyped() }.disabled(capture.listening || capture.drainingSpeech) }
+                HStack { Button("Copy") { capture.copy() }; Button("Undo") { capture.undo() }.disabled(capture.listening || capture.drainingSpeech || capture.processing); Button("Retry") { capture.retry() }; Button("Clear") { capture.clear() } }
                 if capture.pendingCount > 0, capture.usesMVP2 == true {
                     Button("Copy pending input (\(capture.pendingCount))") { capture.copyPending() }
                 }
