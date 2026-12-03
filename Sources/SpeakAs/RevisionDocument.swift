@@ -9,6 +9,9 @@ struct RevisionItem: Equatable {
     let id: Int
     let kind: Kind
     var text: String
+    var version = 1
+    var group: String?
+    var evidenceIDs: [Int] = []
 }
 
 enum RevisionEdit: Equatable {
@@ -42,26 +45,70 @@ struct RevisionDocument: Equatable {
         var draft = self
         var editedIDs = Set<Int>()
         for edit in edits {
-            switch edit {
-            case .add(let kind, let text):
-                let text = try Self.itemText(text)
-                let key = Self.duplicateKey(text)
-                if draft.items.contains(where: { $0.kind == kind && Self.duplicateKey($0.text) == key }) { continue }
-                draft.items.append(RevisionItem(id: draft.nextID, kind: kind, text: text))
-                draft.nextID += 1
-            case .update(let id, let text):
-                let index = try draft.indexForEdit(id, before: nextID, editedIDs: &editedIDs)
-                draft.items[index].text = try Self.itemText(text)
-            case .remove(let id):
-                let index = try draft.indexForEdit(id, before: nextID, editedIDs: &editedIDs)
-                draft.items.remove(at: index)
-            }
+            _ = try draft.apply(edit, before: nextID, editedIDs: &editedIDs)
         }
         return draft
     }
 
     var modelInput: String {
-        items.map { "\($0.id) [\($0.kind.rawValue)]: \($0.text)" }.joined(separator: "\n")
+        items.map { item in
+            let group = item.group.map { " / \($0)" } ?? ""
+            return "\(item.id) [\(item.kind.rawValue)\(group)]: \(item.text)"
+        }.joined(separator: "\n")
+    }
+
+    func applyingSemantic(_ edits: [SemanticEdit]) throws -> RevisionDocument {
+        var draft = self
+        var editedIDs = Set<Int>()
+        for action in edits {
+            let index: Int?
+            if let edit = action.edit {
+                index = try draft.apply(edit, before: nextID, editedIDs: &editedIDs)
+            } else if let target = action.target {
+                index = try draft.indexForEdit(target, before: nextID, editedIDs: &editedIDs)
+            } else {
+                throw RevisionError.invalidEdit
+            }
+            guard let index else { continue }
+            var item = draft.items[index]
+            if let group = action.group {
+                item.group = draft.items.compactMap(\.group).first {
+                    $0.caseInsensitiveCompare(group) == .orderedSame
+                } ?? group
+            }
+            if item.id < nextID {
+                guard item != items.first(where: { $0.id == item.id }) else { continue }
+                item.version += 1
+            }
+            item.evidenceIDs.append(action.sourceID)
+            draft.items[index] = item
+        }
+        return draft
+    }
+
+    /// Return the changed index when the edit leaves an item in the document.
+    private mutating func apply(_ edit: RevisionEdit, before firstNewID: Int, editedIDs: inout Set<Int>) throws -> Int? {
+        switch edit {
+        case .add(let kind, let text):
+            let text = try Self.itemText(text)
+            let key = Self.duplicateKey(text)
+            guard !items.contains(where: { $0.kind == kind && Self.duplicateKey($0.text) == key }) else { return nil }
+            items.append(RevisionItem(id: nextID, kind: kind, text: text))
+            nextID += 1
+            return items.count - 1
+        case .update(let id, let text):
+            let index = try indexForEdit(id, before: firstNewID, editedIDs: &editedIDs)
+            items[index].text = try Self.itemText(text)
+            return index
+        case .remove(let id):
+            let index = try indexForEdit(id, before: firstNewID, editedIDs: &editedIDs)
+            items.remove(at: index)
+            return nil
+        }
+    }
+
+    mutating func reserveIDs(from newer: RevisionDocument) {
+        nextID = max(nextID, newer.nextID)
     }
 
     func renderBuiltIn(_ format: CaptureFormat) -> String {
@@ -76,9 +123,9 @@ struct RevisionDocument: Equatable {
 
         switch format {
         case .bullets, .custom:
-            return visible.map { "• \($0.text)" }.joined(separator: "\n")
+            return grouped(visible).flatMap { $0 }.map { "• \($0.text)" }.joined(separator: "\n")
         case .prose:
-            return visible.map { item in
+            return grouped(visible).flatMap { $0 }.map { item in
                 guard let last = item.text.last, !".?!".contains(last) else { return item.text }
                 return item.text + "."
             }.joined(separator: " ")
@@ -96,8 +143,27 @@ struct RevisionDocument: Equatable {
     }
 
     private func section(_ title: String, items: [RevisionItem], kind: RevisionItem.Kind, prefix: String) -> String? {
-        let lines = items.filter { $0.kind == kind }.map { prefix + $0.text }
+        let lines = grouped(items.filter { $0.kind == kind }).flatMap { group in
+            let heading = group.first?.group.map { ["  \($0)"] } ?? []
+            return heading + group.map { prefix + $0.text }
+        }
         return lines.isEmpty ? nil : ([title] + lines).joined(separator: "\n")
+    }
+
+    private func grouped(_ items: [RevisionItem]) -> [[RevisionItem]] {
+        var groups: [[RevisionItem]] = []
+        var positions: [String: Int] = [:]
+        for item in items {
+            if let name = item.group {
+                if let position = positions[name] {
+                    groups[position].append(item)
+                    continue
+                }
+                positions[name] = groups.count
+            }
+            groups.append([item])
+        }
+        return groups
     }
 
     private func indexForEdit(_ id: Int, before firstNewID: Int, editedIDs: inout Set<Int>) throws -> Int {

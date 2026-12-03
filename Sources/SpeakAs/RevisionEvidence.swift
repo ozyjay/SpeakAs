@@ -157,15 +157,19 @@ struct RevisionEvidence {
     private static let shortChoice = #/use [\p{L}\p{N}-]+[.!?]?/#.ignoresCase()
 
     func referenceMatches(in items: [RevisionItem]) -> [Int] {
+        let matches = referenceScores(in: items)
+        guard let best = matches.map(\.count).max(), best > 0 else { return [] }
+        return matches.filter { $0.count == best }.map(\.id)
+    }
+
+    func referenceScores(in items: [RevisionItem]) -> [(id: Int, count: Int)] {
         let referenceWords: Set<String> = [
             "actually", "please", "make", "change", "move", "update", "remove", "replace",
             "keep", "switch", "correct", "drop", "last", "one", "point", "item", "bullet",
         ]
         let terms = clauses.reduce(into: Set<String>()) { $0.formUnion($1.words.filter { $0.contains(where: \.isLetter) }) }
             .subtracting(referenceWords).subtracting(Self.scheduleWords)
-        let matches = items.map { ($0.id, terms.intersection(Self.words(in: $0.text)).count) }
-        guard let best = matches.map(\.1).max(), best > 0 else { return [] }
-        return matches.filter { $0.1 == best }.map(\.0)
+        return items.map { ($0.id, terms.intersection(Self.words(in: $0.text)).count) }
     }
 
     func supportsReviewedAddition(_ text: String, quote: String) -> Bool {
@@ -258,6 +262,21 @@ struct RevisionEvidence {
         return targetOverlap > 0 && items.allSatisfy {
             $0.id == item.id || terms.intersection(Self.words(in: $0.text)).count < targetOverlap
         }
+    }
+
+    var hasExplicitRemoval: Bool {
+        clauses.contains { Self.intent(of: $0.text) == .removal }
+    }
+
+    static func isUnconditionalRemoval(_ text: String) -> Bool {
+        RevisionEvidence(text).hasExplicitRemoval &&
+            text.firstMatch(of: #/\b(?:if|unless|when|provided that)\b/#.ignoresCase()) == nil
+    }
+
+    static func startsExplicitAddition(_ text: String) -> Bool {
+        text.firstMatch(
+            of: #/^(?:(?:one more thing|also)[, ]+)?(?:(?:let['’]s|please|and)\s+)*(?:add|include|ask|assign)\b/#.ignoresCase()
+        ) != nil
     }
 
     func repeatsHandover(_ text: String, change: ItemCorrection, in document: RevisionDocument) -> Bool {
