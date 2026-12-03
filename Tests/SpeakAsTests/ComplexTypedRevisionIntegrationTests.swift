@@ -7,7 +7,7 @@ import Testing
     "Set SPEAKAS_TEST_MODEL=1 to run the local typed dictation scenarios."
 ))
 struct ComplexTypedRevisionIntegrationTests {
-    @Test(arguments: TypedDictationScenario.all)
+    @Test(arguments: TypedDictationScenario.all + TypedDictationScenario.expanded)
     func revisesDictation(_ scenario: TypedDictationScenario) async throws {
         let presentation = try #require(RevisionPresentation(format: scenario.format))
         let document = try RevisionDocument().applying(scenario.seed)
@@ -41,7 +41,9 @@ struct ComplexTypedRevisionIntegrationTests {
                     }
                     added.remove(at: match)
                 case let .update(anchor, required, excluded):
-                    let original = try #require(before.first { Self.contains([anchor], in: $0.text) }, Comment(rawValue: context))
+                    let matches = before.filter { Self.contains([anchor], in: $0.text) }
+                    try #require(matches.count == 1, "Expected one existing item for \(anchor). \(result)")
+                    let original = matches[0]
                     changedIDs.insert(original.id)
                     let updated = try #require(after.first { $0.id == original.id }, "Missing original ID for \(anchor). \(result)")
                     #expect(updated.kind == original.kind, Comment(rawValue: result))
@@ -50,7 +52,9 @@ struct ComplexTypedRevisionIntegrationTests {
                         #expect(!Self.contains([term], in: updated.text), "Found superseded detail \(term). \(result)")
                     }
                 case let .remove(anchor):
-                    let original = try #require(before.first { Self.contains([anchor], in: $0.text) }, Comment(rawValue: context))
+                    let matches = before.filter { Self.contains([anchor], in: $0.text) }
+                    try #require(matches.count == 1, "Expected one existing item for \(anchor). \(result)")
+                    let original = matches[0]
                     changedIDs.insert(original.id)
                     #expect(!after.contains { $0.id == original.id }, "Expected removal of \(anchor). \(result)")
                 }
