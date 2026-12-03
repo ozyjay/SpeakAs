@@ -169,7 +169,10 @@ final class Capture: ObservableObject {
             while !Task.isCancelled, self.generation == id, let phrase = self.queue.popFirst() {
                 let previous = self.revision
                 do {
-                    let next = try await RevisionEngine.revise(previous, with: phrase, presentation: presentation)
+                    let next = try await RevisionEngine.revise(previous, with: phrase, presentation: presentation) {
+                        guard !Task.isCancelled, self.generation == id else { return }
+                        self.status = "Several items match. Name the item to change."
+                    }
                     guard !Task.isCancelled, self.generation == id else { return }
                     self.commitRevision(next)
                 } catch {

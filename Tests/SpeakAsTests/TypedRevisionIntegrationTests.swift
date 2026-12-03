@@ -81,7 +81,11 @@ final class TypedRevisionIntegrationTests: XCTestCase {
         let twoTargets = try XCTUnwrap(RecentRevisionEdit(phrase: "Buy milk for both places", before: .init(), after: document))
         let snapshot = RevisionSnapshot(document: document, presentation: outline,
                                         output: document.renderBuiltIn(.outline), recentEdit: twoTargets)
-        let ambiguous = try await RevisionEngine.revise(snapshot, with: "Actually make that light milk", presentation: outline)
+        let notice = expectation(description: "The user is told the reference is ambiguous")
+        let ambiguous = try await RevisionEngine.revise(
+            snapshot, with: "Actually make that light milk", presentation: outline
+        ) { notice.fulfill() }
+        await fulfillment(of: [notice], timeout: 1)
         XCTAssertEqual(ambiguous, snapshot)
 
         let oneTarget = try XCTUnwrap(RecentRevisionEdit(phrase: "Buy milk for the office", before: before, after: document))

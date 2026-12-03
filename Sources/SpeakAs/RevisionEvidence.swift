@@ -119,6 +119,42 @@ struct RevisionEvidence {
         return inserted.isSubset(of: source.reduce(into: Set<String>()) { $0.formUnion($1.words) })
     }
 
+    func referenceMatches(in items: [RevisionItem]) -> [Int] {
+        let referenceWords: Set<String> = [
+            "actually", "please", "make", "change", "move", "update", "remove", "replace",
+            "keep", "switch", "correct", "drop", "last", "one", "point", "item", "bullet",
+        ]
+        let terms = clauses.reduce(into: Set<String>()) { $0.formUnion($1.words.filter { $0.contains(where: \.isLetter) }) }
+            .subtracting(referenceWords).subtracting(Self.scheduleWords)
+        let matches = items.map { ($0.id, terms.intersection(Self.words(in: $0.text)).count) }
+        guard let best = matches.map(\.1).max(), best > 0 else { return [] }
+        return matches.filter { $0.1 == best }.map(\.0)
+    }
+
+    func supportsReviewedAddition(_ text: String, quote: String) -> Bool {
+        let words = Self.words(in: text)
+        return !words.isEmpty && clauses.contains {
+            ($0.intent == .unspecified || $0.intent == .addition) &&
+                $0.text.localizedCaseInsensitiveContains(quote) && Set(words).isSubset(of: Self.words(in: quote))
+        }
+    }
+
+    var hasActionRequest: Bool {
+        clauses.contains { clause in
+            if clause.intent == .addition { return true }
+            guard clause.intent == .unspecified, !clause.text.isEmpty else { return false }
+            let tagger = NLTagger(tagSchemes: [.lexicalClass])
+            tagger.string = clause.text
+            return tagger.tag(at: clause.text.startIndex, unit: .word, scheme: .lexicalClass).0 == .verb
+        }
+    }
+
+    func isSubstantialRewrite(from original: String, to revised: String) -> Bool {
+        let before = Set(Self.words(in: original))
+        let lost = before.subtracting(Self.words(in: revised))
+        return lost.count >= 2 && lost.count * 2 >= before.count
+    }
+
     func explicitReplacements(in items: [RevisionItem]) -> [ItemCorrection] {
         guard isEnglish else { return [] }
         let requests = clauses.filter { $0.intent == .unspecified }.flatMap { clause in

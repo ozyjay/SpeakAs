@@ -2,6 +2,15 @@
 
 extension TypedDictationScenario {
     static let all: [Self] = [
+        .init("Live car assignment survives the later named milk correction", .init(
+            "Buy milk", .add(nil, "milk")
+        ), .init(
+            "Clean the car", .add(.task, "clean", "car")
+        ), .init(
+            "Actually make that light milk", .update("milk", requires: ["light milk"])
+        ), .init(
+            "What happened to cleaning the car"
+        )),
         .init("Live charter observations keep each existing bullet", .init(
             "I see membership roles and responsibilities",
             .add(.fact, "membership", "roles", "responsibilities")

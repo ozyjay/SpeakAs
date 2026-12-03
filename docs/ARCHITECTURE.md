@@ -64,6 +64,8 @@ Standalone purchase requests can add an item even if the model proposed overwrit
 
 Standalone observations such as “I see the charter” are appended as notes using the spoken wording. A bare observation opener such as “I see” and a one-word fragment already covered by an existing item leave the document intact. In a mixed turn, observational clauses are treated as supporting additions.
 
+For risky or incomplete follow-up proposals, a separate on-device model session reviews the source dictation, the stored items and the validated draft edits. It can flag a substantial rewrite and propose missing corrections or additions. Reviewed additions need a quote from the current dictation. Swift validates repairs against the same document and commits one batch. The reviewer is used for rejected corrections, substantial rewrites, a named reference that overrides recent context, and action requests with an empty draft. A reference that still matches multiple items leaves them intact and prompts the user to name the item.
+
 `RevisionDocument` applies the batch to a copy and rejects unknown IDs, duplicate targets, and empty item text. Unaddressed items retain their ID, kind, and text. Built-in layouts render matching text once across item IDs and prefer checklist entries over identical notes in grouped layouts. Custom layouts use a second local model request whose output is only used for presentation.
 
 The worker commits the new items and rendered text together and records the previous snapshot for Undo. On failure, it leaves the snapshot intact, returns the phrase to the front of the queue, and offers Retry or Clear.

@@ -110,6 +110,23 @@ struct DocumentChanges {
     var newPoints: [DictatedPoint]
 }
 
+@Generable
+struct ReviewedAddition {
+    var point: DictatedPoint
+    @Guide(description: "An exact quote from the current dictation supporting the complete addition.")
+    var quote: String
+}
+
+@Generable
+struct DocumentReview {
+    @Guide(description: "IDs of valid draft corrections that would change an unrelated item or erase an unstated detail.")
+    var rejectedCorrectionIDs: [Int]
+    @Guide(description: "Needed corrections missing from the valid draft, using exact old spans.")
+    var corrections: [ItemCorrection]
+    @Guide(description: "New points missing from the valid draft, with exact quotes.")
+    var additions: [ReviewedAddition]
+}
+
 enum RevisionEngine {
     private static let pointInstructions = """
     Write one complete note per independent decision or requirement, and one action per assignment.
@@ -132,7 +149,8 @@ enum RevisionEngine {
         _ previous: RevisionSnapshot,
         with phrase: String,
         presentation: RevisionPresentation,
-        useRecentEdit: Bool = true
+        useRecentEdit: Bool = true,
+        onAmbiguousReference: @MainActor () -> Void = {}
     ) async throws -> RevisionSnapshot {
         let editablePhrase = RevisionEvidence.removingInformationalQuestions(from: phrase)
         guard !editablePhrase.isEmpty else { return previous }
@@ -141,16 +159,33 @@ enum RevisionEngine {
         let commands = useRecentEdit && previous.recentEdit != nil
             ? RecentRevisionEdit.commands(in: editablePhrase) : [editablePhrase]
         var draft = previous
+        var ambiguousReference = false
         for command in commands {
             try Task.checkCancellation()
-            let edits = try await proposeEdits(to: draft, phrase: command, model: model, useRecentEdit: useRecentEdit)
+            let transcript = command.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            let evidence = RevisionEvidence(transcript)
+            let targets = referenceTargets(in: draft, transcript: transcript, evidence: evidence, enabled: useRecentEdit)
+            if targets.count > 1 {
+                ambiguousReference = true
+                continue
+            }
+            let edits = try await proposeEdits(
+                to: draft, transcript: transcript, evidence: evidence, focusedID: targets.first,
+                model: model, useRecentEdit: useRecentEdit
+            )
             draft.document = try draft.document.applying(edits)
         }
         let document = draft.document
-        if document == previous.document, presentation == previous.presentation { return previous }
+        if document == previous.document, presentation == previous.presentation {
+            try Task.checkCancellation()
+            if ambiguousReference { await onAmbiguousReference() }
+            return previous
+        }
 
         try Task.checkCancellation()
         let output = try await render(document, presentation: presentation, model: model)
+        try Task.checkCancellation()
+        if ambiguousReference { await onAmbiguousReference() }
         let recentEdit = document == previous.document ? previous.recentEdit : RecentRevisionEdit(
             phrase: editablePhrase, before: previous.document, after: document
         )
@@ -158,10 +193,10 @@ enum RevisionEngine {
     }
 
     private static func proposeEdits(
-        to previous: RevisionSnapshot, phrase: String, model: SystemLanguageModel, useRecentEdit: Bool
+        to previous: RevisionSnapshot, transcript: String, evidence: RevisionEvidence, focusedID: Int?,
+        model: SystemLanguageModel, useRecentEdit: Bool
     ) async throws -> [RevisionEdit] {
         let document = previous.document
-        let transcript = phrase.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         if let observations = RevisionEvidence.standaloneObservations(in: transcript) {
             return observations.map { .add(.fact, $0) }
         }
@@ -197,26 +232,64 @@ enum RevisionEngine {
             return joinedPoints(draft.points, segments: segments).map(\.edit)
         }
 
-        let focusedIDs = useRecentEdit && RecentRevisionEdit.isStandaloneReference(transcript)
-            ? (previous.recentEdit?.liveItemIDs(in: document) ?? []) : []
-        // A bare reference gives the model no authority to choose between multiple recent edits.
-        if focusedIDs.count > 1 { return [] }
-        let focusedID = focusedIDs.first
+        let changedFocus = focusedID.map { previous.recentEdit?.liveItemIDs(in: document) != [$0] } ?? false
+        let resolved = changedFocus ? focusedID.map {
+            "\nThis correction targets item \($0). Replace only the words the speaker changed."
+        } : nil
         let session = LanguageModelSession(model: model, instructions: correctionInstructions + "\n" + pointInstructions)
         let response = try await session.respond(
-            to: followUpPrompt(previous, transcript: transcript, useRecentEdit: useRecentEdit),
+            to: followUpPrompt(previous, transcript: transcript, useRecentEdit: useRecentEdit && !changedFocus) +
+                (resolved ?? ""),
             generating: DocumentChanges.self, options: options
         ).content
-        let evidence = RevisionEvidence(transcript)
+        let proposed = try validatedEdits(response, in: document, transcript: transcript, evidence: evidence, focusedID: focusedID)
+        let rejectedUpdate = response.corrections.contains { change in
+            !proposed.contains { if case .update(id: change.id, text: _) = $0 { return true }; return false }
+        }
+        let rewrittenIDs = Set(proposed.compactMap { edit -> Int? in
+            guard case let .update(id, text) = edit, let old = document.items.first(where: { $0.id == id }),
+                  evidence.isSubstantialRewrite(from: old.text, to: text) else { return nil }
+            return id
+        })
+        guard changedFocus || rejectedUpdate || !rewrittenIDs.isEmpty || (proposed.isEmpty && evidence.hasActionRequest)
+        else { return proposed }
+        let review = try await reviewEdits(
+            proposed, previous: previous, transcript: transcript, focusedID: focusedID, model: model, options: options
+        )
+        let rejectedIDs = Set(review.rejectedCorrectionIDs)
+        let retained = proposed.filter { edit in
+            guard case let .update(id, _) = edit, rewrittenIDs.contains(id) else { return true }
+            return !rejectedIDs.contains(id)
+        }
+        let repaired = DocumentChanges(
+            corrections: review.corrections, removals: [],
+            newPoints: review.additions.compactMap {
+                let quote = $0.quote.trimmingCharacters(in: .whitespacesAndNewlines)
+                return !quote.isEmpty && evidence.supportsReviewedAddition($0.point.text, quote: quote) ? $0.point : nil
+            }
+        )
+        let repairs = try validatedEdits(
+            repaired, in: document, transcript: transcript, evidence: evidence, focusedID: focusedID,
+            preserving: retained
+        )
+        return retained + repairs
+    }
+
+    private static func validatedEdits(
+        _ response: DocumentChanges, in document: RevisionDocument, transcript: String, evidence: RevisionEvidence,
+        focusedID: Int?, preserving retained: [RevisionEdit] = []
+    ) throws -> [RevisionEdit] {
         let removals = response.removals.compactMap { removal -> RevisionEdit? in
             guard focusedID == nil || removal.id == focusedID,
                   let item = document.items.first(where: { $0.id == removal.id }),
                   evidence.supportsRemoval(removal.request, of: item, among: document.items) else { return nil }
             return try? removal.validated(for: transcript)
         }
-        let removedIDs = Set(removals.compactMap { edit -> Int? in
-            guard case let .remove(id) = edit else { return nil }
-            return id
+        let reservedIDs = Set((retained + removals).compactMap { edit -> Int? in
+            switch edit {
+            case let .remove(id), let .update(id, _): return id
+            case .add: return nil
+            }
         })
         let explicitGroups = Dictionary(grouping: evidence.explicitReplacements(in: document.items), by: \.id)
         let explicit = document.items.compactMap { item -> ItemCorrection? in
@@ -229,7 +302,7 @@ enum RevisionEngine {
         let proposedChanges = explicit + response.corrections.filter { !explicitIDs.contains($0.id) }
         let corrections = proposedChanges.compactMap { proposed -> RevisionEdit? in
             guard focusedID == nil || proposed.id == focusedID,
-                  !removedIDs.contains(proposed.id),
+                  !reservedIDs.contains(proposed.id),
                   let item = document.items.first(where: { $0.id == proposed.id }) else { return nil }
             let timedChange = proposed.completingDaypart(in: transcript, document: document)
             let change = evidence.narrowingQuantityCorrection(timedChange, in: item)
@@ -245,7 +318,7 @@ enum RevisionEngine {
             return edit
         }
 
-        let afterCorrections = try document.applying(removals + corrections)
+        let afterCorrections = try document.applying(retained + removals + corrections)
         if focusedID != nil { return removals + corrections }
         var knownTexts = (document.items + afterCorrections.items).map(\.text)
         var additions: [RevisionEdit] = []
@@ -265,6 +338,52 @@ enum RevisionEngine {
             knownTexts.append(point.text)
         }
         return removals + corrections + additions
+    }
+
+    private static func referenceTargets(
+        in snapshot: RevisionSnapshot, transcript: String, evidence: RevisionEvidence, enabled: Bool
+    ) -> [Int] {
+        guard enabled, RecentRevisionEdit.isStandaloneReference(transcript) else { return [] }
+        let recent = snapshot.recentEdit?.liveItemIDs(in: snapshot.document) ?? []
+        let named = evidence.referenceMatches(in: snapshot.document.items)
+        if named.count == 1 { return named }
+        let recentMatches = recent.filter { named.contains($0) }
+        if recentMatches.count == 1 { return recentMatches }
+        return named.isEmpty ? recent : named
+    }
+
+    private static func reviewEdits(
+        _ edits: [RevisionEdit], previous: RevisionSnapshot, transcript: String, focusedID: Int?,
+        model: SystemLanguageModel, options: GenerationOptions
+    ) async throws -> DocumentReview {
+        try Task.checkCancellation()
+        let session = LanguageModelSession(model: model, instructions: """
+        Audit a draft edit to the current document. Read the new dictation and decide independently what the speaker asked.
+        Keep every existing item and detail unless the speaker requested a change to it. Report a draft correction's ID
+        only if the correction targets the wrong item or erases details the speaker did not change.
+        Report missing changes. An independent instruction is a new action. For example, with 'Buy milk' in the document,
+        'Clean the car' adds an action with the exact quote 'Clean the car'. Ignore questions, confirmations and filler.
+        For missing corrections use a short exact span of the existing item and change only the requested words.
+        Use empty arrays when nothing needs repair.
+        """)
+        let draft = edits.map { edit in
+            switch edit {
+            case let .update(id, text): return "Update \(id): \(text)"
+            case let .remove(id): return "Remove \(id)"
+            case let .add(kind, text): return "Add \(kind.rawValue): \(text)"
+            }
+        }.joined(separator: "\n")
+        let target = focusedID.map {
+            """
+
+            This correction targets item \($0). If the valid draft omitted it, supply the smallest replacement.
+            Example: turn "Buy coffee" into "Buy iced coffee" by replacing "coffee" with "iced coffee".
+            """
+        } ?? ""
+        return try await session.respond(
+            to: "\(followUpPrompt(previous, transcript: transcript, useRecentEdit: false))\(target)\n\nValid draft edits:\n\(draft.isEmpty ? "(none)" : draft)",
+            generating: DocumentReview.self, options: options
+        ).content
     }
 
     static func followUpPrompt(_ snapshot: RevisionSnapshot, transcript: String, useRecentEdit: Bool) -> String {
