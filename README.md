@@ -95,7 +95,8 @@ Built-in formats render the stored items directly and show matching text once ev
 
 Live insertion pins the focused Accessibility element, its full text, and the selected range when listening starts. Before writing, SpeakAs reselects the managed range and verifies the selection, focus, and exact expected text. A focus change, external edit, unsupported setter, or failed verification permanently stops insertion for that session while leaving the generated content available to copy. Turning live insertion off drops the pinned target, including for Undo.
 
-See [Architecture](docs/ARCHITECTURE.md) for component and state-flow details.
+- See [Architecture](docs/ARCHITECTURE.md) for the current component and state-flow details.
+- See the [MVP2 semantic processing proposal](docs/MVP2-SEMANTIC-PROCESSING.md) for the proposed revision and capture workflow.
 
 ## Verification status
 
