@@ -22,26 +22,26 @@ struct RevisionPresentation: Equatable {
     }
 }
 
-struct RevisionQueue {
-    private(set) var phrases: [String] = []
+struct RevisionQueue<Entry> {
+    private(set) var entries: [Entry] = []
 
-    var isEmpty: Bool { phrases.isEmpty }
+    var isEmpty: Bool { entries.isEmpty }
 
-    mutating func append(_ phrase: String) {
-        phrases.append(phrase)
+    mutating func append(_ entry: Entry) {
+        entries.append(entry)
     }
 
-    mutating func popFirst() -> String? {
-        guard !phrases.isEmpty else { return nil }
-        return phrases.removeFirst()
+    mutating func popFirst() -> Entry? {
+        guard !entries.isEmpty else { return nil }
+        return entries.removeFirst()
     }
 
-    mutating func requeueFront(_ phrase: String) {
-        phrases.insert(phrase, at: 0)
+    mutating func requeueFront(_ entry: Entry) {
+        entries.insert(entry, at: 0)
     }
 
     mutating func removeAll() {
-        phrases.removeAll()
+        entries.removeAll()
     }
 }
 

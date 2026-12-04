@@ -6,6 +6,8 @@ SpeakAs is a standalone macOS menu-bar app that turns natural speech into a livi
 
 MVP1 supports bullet points, prose, outlines, action items, and custom format instructions. It also provides typed input for low-friction testing, local undo, clipboard copy, a global Control–Shift–Command–Space shortcut, and experimental insertion into the focused plain-text field.
 
+**Use MVP2 for new documents** enables the experimental semantic revision engine and continuous on-device speech recognition. The choice takes effect after Clear or relaunch. MVP1 is the default while MVP2's replay and interactive acceptance checks are underway.
+
 ## Privacy and requirements
 
 - Apple Silicon Mac running macOS 26 or later.
@@ -15,7 +17,7 @@ MVP1 supports bullet points, prose, outlines, action items, and custom format in
 - Microphone and Speech Recognition permission for voice capture.
 - Accessibility permission for experimental insertion.
 
-SpeakAs has no cloud service, analytics, API keys, or external model downloads. Speech requests set `requiresOnDeviceRecognition`, after confirming the locale reports `supportsOnDeviceRecognition`. Language-model requests use `SystemLanguageModel.default` locally.
+SpeakAs has no cloud transcription or generation service, analytics, API keys, or third-party model downloads. SpeechAnalyzer uses Apple's installed speech asset for the current locale. The menu offers an explicit **Install speech asset** action when Apple supports the locale and the asset is missing. The on-device fallback sets `requiresOnDeviceRecognition` after checking locale support. Language-model requests use `SystemLanguageModel.default` locally.
 
 ## Build and test
 
@@ -53,7 +55,7 @@ To record recognised dictation while testing, save any open draft and rebuild wi
 Get-Content -LiteralPath (Join-Path $HOME 'Library/Logs/SpeakAs/Dictation.log') -Wait
 ```
 
-SpeakAs creates the local file after the first recognised speech segment and appends one timestamped transcript line per segment. Audio and typed input are excluded. Rebuild without `-LogDictation` to stop logging. Existing entries stay in the file until you remove it.
+The private local log appends timestamped JSON records. An `input` record gives each accepted source an ID and includes its transcript for closed legacy segments and final SpeechAnalyzer spans. A `state` record links each revision attempt to its source IDs and shows the outcome, the stored items, the rendered document and any pending input or error. Retry, Undo and Clear also record the resulting state. Raw typed submissions and audio are excluded. The document snapshots can include text produced from typed input. Rebuild without `-LogDictation` to stop logging. Earlier entries stay in the file until you remove it.
 
 Run `bash ./scripts/smoke-test-model.sh` to check typed dictation with the on-device Apple Intelligence model. The suite runs 65 scenarios covering context, mixed requests, spoken corrections and long documents, including the live replays. To try a scenario in the app, paste each turn into the typed field as a single line. [Original scenarios](Tests/SpeakAsTests/TypedDictationScenarios.swift) · [Expanded scenarios](Tests/SpeakAsTests/ExpandedTypedDictationScenarios.swift)
 
@@ -62,6 +64,17 @@ When correcting an existing point, name the item and the new value together. For
 When you start a document with a longer English dictation, SpeakAs keeps whole sentences and attaches clearly signalled follow-up details to their bullets. Corrections to existing items use targeted replacements to preserve surrounding details. For example, changing a deadline from Tuesday at 3 pm to Wednesday afternoon can replace the old time as well as the day.
 
 Follow the [audio fixture guide](Tests/Fixtures/spoken-revision.md) to replay a recording.
+
+Run the deterministic MVP2 replay and capture scheduling tests with `swift test --filter 'SemanticRevisionTests|CaptureSchedulingTests'`. On a Mac with Apple Intelligence, run a paired typed replay with both engines. Use the same Mac, OS, locale and power conditions throughout the timing comparison.
+
+```powershell
+pwsh -NoProfile -Command {
+    $env:SPEAKAS_TEST_MVP2 = '1'
+    $env:SPEAKAS_REPLAY_RUNS = '5'
+    swift test --filter SemanticRevisionTests
+    exit $LASTEXITCODE
+}
+```
 
 Run `swift test --filter LiveInsertionTests` for the insertion safety tests. They use in-memory targets and need no Accessibility permissions.
 
@@ -87,16 +100,20 @@ pwsh -NoProfile -Command {
 
 Typed input follows the same revision path without microphone capture. It is useful for checking semantic behaviour and format instructions.
 
+For MVP2, wait for the queued revisions to finish after Stop or use Copy to take the latest committed document immediately. If a revision fails, use Retry or **Copy pending input** to recover the recognised speech or typed text. The menu also retains ambiguous input for later clarification.
+
 ## How revision works
 
-A 1.5-second pause in changed partial transcription closes the current speech segment. Recognition immediately starts another segment while model requests are processed in FIFO order. Each request contains the current facts and tasks, their stable IDs, and one new phrase. The model proposes additions, updates, and explicit removals. SpeakAs validates and applies the batch, preserving every item that the model leaves untouched. Undo restores both the stored items and their displayed output.
+With legacy recognition, a 1.5-second pause in changed partial transcription closes the current speech segment. Recognition immediately starts another segment while model requests are processed in FIFO order. SpeechAnalyzer uses one continuous audio stream. Volatile results update the preview. Final speech is queued in audio order, with short delays for completed thoughts, longer delays for continuations and a four-second limit once stable text is waiting. Stop drains accepted audio and flushes the remaining final text.
+
+MVP2 passes fresh evidence and a bounded set of relevant document items to one guided semantic request. Named corrections can reach items from earlier in the conversation. SpeakAs validates the complete batch before committing and preserves untouched items. Undo restores the document and display together. Related items appear together in bullets and prose, with group names in the outline and action-item views.
 
 Built-in formats render the stored items directly and show matching text once even if it has multiple item IDs. Action items shows a checklist and keeps supporting facts under Notes. For Custom, the local model formats the stored items in a separate request.
 
 Live insertion pins the focused Accessibility element, its full text, and the selected range when listening starts. Before writing, SpeakAs reselects the managed range and verifies the selection, focus, and exact expected text. A focus change, external edit, unsupported setter, or failed verification permanently stops insertion for that session while leaving the generated content available to copy. Turning live insertion off drops the pinned target, including for Undo.
 
 - See [Architecture](docs/ARCHITECTURE.md) for the current component and state-flow details.
-- See the [MVP2 semantic processing proposal](docs/MVP2-SEMANTIC-PROCESSING.md) for the proposed revision and capture workflow.
+- See the [MVP2 semantic processing proposal](docs/MVP2-SEMANTIC-PROCESSING.md) for the design and evaluation criteria.
 
 ## Verification status
 
@@ -123,6 +140,7 @@ The following checks require interactive use, permissions, audio hardware, and l
    - During another fresh capture, edit the prefix yourself between revisions. Check that SpeakAs preserves the edit, stops writing, and keeps generating output for Copy.
 5. Disable Apple Intelligence or deny permissions and confirm that useful errors appear without cloud fallback or lost output.
 6. Test undo, retry, clear, and copy. Exercise a long document and confirm model-context errors remain recoverable.
+7. Enable MVP2 and Clear. Check a named late correction after several unrelated points. During a recording, pause at a hesitation and continue the sentence, then speak the final words just before Stop. Check the preview, the final checkpoint and Copy while the queue drains. On a supported locale without an installed asset, verify legacy on-device capture, install the asset using the menu, then start a new recording.
 
 ## Troubleshooting live insertion
 
@@ -146,7 +164,7 @@ SpeakAs logs failure codes and state changes locally. It excludes transcripts, g
 
 ## Known limitations
 
-- Restarting recognition at pauses can lose or duplicate words near segment boundaries; the latest partial transcript is used instead of waiting indefinitely for a final result.
+- Legacy recognition can lose or duplicate words when restarting at pauses. Its closed segments can contain the latest partial transcript.
 - Model inference can take seconds, semantic output varies by model version, and long documents can exceed the local model context.
 - The model can misinterpret a phrase or target the wrong item. A custom layout can omit details from the displayed text while the stored items remain available for later edits.
 - Accessibility does not provide atomic compare-and-swap. An external edit can theoretically occur between verification and writing.

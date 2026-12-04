@@ -216,7 +216,9 @@ struct SemanticSession {
                 edit = DictatedPoint(category: category, text: text).edit
             case .revise:
                 guard let target, let old = action.old, let text = action.text else { throw RevisionError.invalidEdit }
-                let explicit = evidence.explicitReplacements(in: items).first { $0.id == target.id }
+                let spoken = RevisionEvidence.spokenItemCorrection(quote, items: items, recentIDs: recentIDs)
+                let explicit = evidence.explicitReplacements(in: items).first { $0.id == target.id } ??
+                    spoken.flatMap { $0.id == target.id ? $0 : nil }
                 guard possible.count < 2 || clarified || explicit != nil else { throw RevisionError.invalidEdit }
                 let proposed = explicit ?? ItemCorrection(id: target.id, oldWords: old, newWords: text)
                 let change = evidence.narrowingQuantityCorrection(

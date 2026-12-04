@@ -100,6 +100,53 @@ final class SemanticRevisionTests: XCTestCase {
         XCTAssertThrowsError(try undone.request(for: batch, in: RevisionSnapshot()))
     }
 
+    func testSpokenListRepairsAndRetractionPreserveTheMilkItem() async throws {
+        let milk = try RevisionDocument().applying([.add(.task, "Buy some milk")])
+        XCTAssertNil(RevisionEvidence.spokenItemCorrection("Actually I need to milk", items: milk.items, recentIDs: [1]))
+        let initial = try milk.applying([.add(.fact, "Handsome cheese")])
+        let engine = SemanticRevision(inference: LocalSemanticInference())
+        let snapshot = RevisionSnapshot(
+            document: initial, presentation: presentation, output: initial.renderBuiltIn(.bullets),
+            recentEdit: RecentRevisionEdit(phrase: "Handsome cheese", before: milk, after: initial)
+        )
+        let corrected = try await engine.revise(
+            snapshot, session: SemanticSession(),
+            batch: [RevisionSource(id: 1, origin: .finalSpeech, text: "And some cheese I mean")],
+            presentation: presentation
+        )
+        XCTAssertEqual(corrected.snapshot.document.items.map(\.id), [1, 2])
+        XCTAssertEqual(corrected.snapshot.document.items.map(\.text), ["Buy some milk", "Some cheese"])
+
+        let retracted = try await engine.revise(
+            corrected.snapshot, session: corrected.session,
+            batch: [RevisionSource(id: 2, origin: .finalSpeech, text: "Get rid of this cheese bullet points")],
+            presentation: presentation
+        )
+        XCTAssertEqual(retracted.snapshot.document.items, milk.items)
+
+        let specified = try await engine.revise(
+            retracted.snapshot, session: retracted.session,
+            batch: [RevisionSource(id: 3, origin: .finalSpeech, text: "Actually I want light milk")],
+            presentation: presentation
+        )
+        XCTAssertEqual(specified.snapshot.document.items.map(\.id), [1])
+        XCTAssertEqual(specified.snapshot.output, "• Buy some light milk")
+    }
+
+    func testGetRidOfDefersWhenSeveralItemsHaveTheSameSubject() async throws {
+        let document = try RevisionDocument().applying([
+            .add(.fact, "Cheese for team A"), .add(.fact, "Cheese for team B"),
+        ])
+        let snapshot = RevisionSnapshot(document: document, presentation: presentation, output: document.renderBuiltIn(.bullets))
+        let result = try await SemanticRevision(inference: LocalSemanticInference()).revise(
+            snapshot, session: SemanticSession(),
+            batch: [RevisionSource(id: 1, origin: .finalSpeech, text: "Get rid of the cheese bullet")],
+            presentation: presentation
+        )
+        XCTAssertEqual(result.snapshot, snapshot)
+        XCTAssertEqual(result.session.deferred.first?.targets, [1, 2])
+    }
+
     private func replay(
         _ adapter: any SemanticInference, turns: [String], onTime: (Double) -> Void = { _ in }
     ) async throws -> [RevisionSnapshot] {
