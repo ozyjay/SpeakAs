@@ -56,7 +56,7 @@ struct RevisionEvidence {
         let sentences = sentences(in: transcript)
         let editable = sentences.compactMap { sentence -> String? in
             if let negated = sentence.firstMatch(
-                of: #/^(?:please )?(?:don['’]t|do not) (?:remove|drop|delete|omit|scratch|discard|change|move|replace|update) [^,.!?]+? (?:requirement|item|point|bullet|note|section)\b/#.ignoresCase()
+                of: #/^(?:please )?(?:don['’]t|do not) (?:remove|drop|delete|omit|scratch|discard|get rid of|change|move|replace|update) [^,.!?]+? (?:requirement|item|point|bullet|note|section)\b/#.ignoresCase()
             ) {
                 return sentence[negated.range.upperBound...].firstMatch(
                     of: #/(?:,? (?:and|but) |, )((?:also |please )?(?:add|include|ask|assign)\b.+)$/#.ignoresCase()
@@ -230,6 +230,43 @@ struct RevisionEvidence {
         }
     }
 
+    static func spokenItemCorrection(
+        _ phrase: String, items: [RevisionItem], recentIDs: [Int]
+    ) -> ItemCorrection? {
+        if let request = phrase.wholeMatch(
+            of: #/actually[,]? I (?:want|need|would like) ([\p{L}-]+ ([\p{L}-]+))[.!]?/#.ignoresCase()
+        ), [.adjective, .noun].contains(leadingLexicalClass(in: String(request.1))) {
+            let subject = request.2.lowercased()
+            let matching = items.filter { words(in: $0.text).contains(subject) }
+            guard matching.count == 1, let item = matching.first,
+                  let object = item.text.wholeMatch(
+                      of: #/(?:buy|get|pick up|order|purchase) (?:(?:some|a|an|the) )?([\p{L}-]+)[.!]?/#.ignoresCase()
+                  ), object.1.caseInsensitiveCompare(subject) == .orderedSame else { return nil }
+            return ItemCorrection(id: item.id, oldWords: String(object.1), newWords: String(request.1))
+        }
+
+        guard let repair = phrase.wholeMatch(
+            of: #/(?:and )?((?:some|a|an|the) ([\p{L}-]+))[,]? I mean[.!]?/#.ignoresCase()
+        ), recentIDs.count == 1, let id = recentIDs.first,
+           RevisionEvidence(phrase).referenceMatches(in: items) == [id],
+           let item = items.first(where: { $0.id == id && $0.kind == .fact }),
+           let fragment = item.text.wholeMatch(of: #/([\p{L}-]+) ([\p{L}-]+)[.!]?/#),
+           fragment.2.caseInsensitiveCompare(repair.2) == .orderedSame
+        else { return nil }
+        guard leadingLexicalClass(in: item.text) == .adjective else { return nil }
+        return ItemCorrection(
+            id: item.id, oldWords: "\(fragment.1) \(fragment.2)",
+            newWords: String(repair.1.prefix(1)).uppercased() + repair.1.dropFirst()
+        )
+    }
+
+    private static func leadingLexicalClass(in text: String) -> NLTag? {
+        let text = text.lowercased()
+        let tagger = NLTagger(tagSchemes: [.lexicalClass])
+        tagger.string = text
+        return tagger.tag(at: text.startIndex, unit: .word, scheme: .lexicalClass).0
+    }
+
     func isReplacementEcho(_ text: String, of change: ItemCorrection) -> Bool {
         let words = Self.words(in: text)
         let newValue = Self.words(in: change.newWords)
@@ -382,7 +419,7 @@ struct RevisionEvidence {
     }
 
     private static func intent(of text: String) -> Clause.Intent {
-        if text.range(of: #"(?i)^\W*(?:please\s+)?(?:remove|drop|delete|omit|scratch|discard)\b"#,
+        if text.range(of: #"(?i)^\W*(?:please\s+)?(?:remove|drop|delete|omit|scratch|discard|get rid of)\b"#,
                       options: .regularExpression) != nil {
             return .removal
         }

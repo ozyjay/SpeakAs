@@ -44,7 +44,7 @@ An `SFSpeechAudioBufferRecognitionRequest` receives microphone buffers from one 
 
 A new recognition segment can begin while the revision worker is processing earlier phrases. This keeps capture responsive without making document revisions concurrent.
 
-When the signed development bundle enables dictation logging, capture appends the recognised text as each non-empty speech segment closes. It writes to a private local file before queuing the segment for revision, so a revision retry adds no duplicate transcript entry.
+When the signed development bundle enables dictation logging, capture appends each accepted source to a private local file before queuing it. The record includes its origin and the recognised text for speech. State records link batch attempts to those source IDs and include the committed items and rendering, pending and deferred IDs, and failure details. Retry reuses the original source IDs. Undo and Clear log the resulting state. Raw typed submissions stay out of input records.
 
 ### MVP1 revision engine
 
@@ -82,6 +82,8 @@ The same serial worker sends batches to `SemanticRevision`. `SemanticSession` as
 
 The validator checks the stamp, visible candidate versions, exact evidence and uniquely grounded targets before applying the complete plan. Topic associations preserve item identity. A deferral can be reconsidered once when new input identifies a candidate. A context-overflow retry keeps fresh evidence and essential targets and removes optional context. Rendering and consumption become visible only after a successful commit. Undo restores the document and rendering while retaining the consumption position. Failed work remains ordered for Retry and copy.
 
+MVP2 can resolve a short, explicit self-correction against the immediately preceding item, or specify a uniquely named purchase while preserving its action wording. These repairs go through the same target and evidence checks as model proposals. Retraction phrases such as “get rid of the cheese bullet” require a uniquely grounded item. Multiple matches stay available for clarification.
+
 ### Accessibility insertion
 
 `SystemInsertionTarget` wraps the focused `AXUIElement` and rejects secure text fields reported by macOS. `ManagedTarget` pins the adapter, its complete string value, and selection range. A replacement proceeds only when:
@@ -104,6 +106,6 @@ Deterministic replay checks atomic edits, retention, stable identities, range re
 
 - SpeechAnalyzer transcribes on device with an installed Apple asset. Legacy recognition refuses locales without on-device support and sets `requiresOnDeviceRecognition`.
 - Generation uses `SystemLanguageModel.default` only after availability checks.
-- Captured content and generated documents remain in process memory unless the user copies or inserts them. Unified logs record local state changes and numeric Accessibility errors without storing the content.
+- Captured content and generated documents stay in process memory unless the user copies, inserts or explicitly enables the private development log. Unified logs record local state changes and numeric Accessibility errors without storing the content.
 - Insertion is opt-in and stops on uncertainty.
 - Privacy-sensitive capabilities have purpose strings in `Info.plist`.

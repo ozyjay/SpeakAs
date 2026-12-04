@@ -55,7 +55,7 @@ To record recognised dictation while testing, save any open draft and rebuild wi
 Get-Content -LiteralPath (Join-Path $HOME 'Library/Logs/SpeakAs/Dictation.log') -Wait
 ```
 
-SpeakAs creates the local file after the first recognised speech segment and appends one timestamped transcript line per closed legacy segment or final SpeechAnalyzer span. Audio and typed input are excluded. Rebuild without `-LogDictation` to stop logging. Existing entries stay in the file until you remove it.
+The private local log appends timestamped JSON records. An `input` record gives each accepted source an ID and includes its transcript for closed legacy segments and final SpeechAnalyzer spans. A `state` record links each revision attempt to its source IDs and shows the outcome, the stored items, the rendered document and any pending input or error. Retry, Undo and Clear also record the resulting state. Raw typed submissions and audio are excluded. The document snapshots can include text produced from typed input. Rebuild without `-LogDictation` to stop logging. Earlier entries stay in the file until you remove it.
 
 Run `bash ./scripts/smoke-test-model.sh` to check typed dictation with the on-device Apple Intelligence model. The suite runs 65 scenarios covering context, mixed requests, spoken corrections and long documents, including the live replays. To try a scenario in the app, paste each turn into the typed field as a single line. [Original scenarios](Tests/SpeakAsTests/TypedDictationScenarios.swift) · [Expanded scenarios](Tests/SpeakAsTests/ExpandedTypedDictationScenarios.swift)
 

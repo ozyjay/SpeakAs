@@ -39,7 +39,7 @@ final class Capture: ObservableObject {
     private let defaults: UserDefaults
     private var engine = AVAudioEngine()
     private let recognizer = SFSpeechRecognizer(locale: .current)
-    private let dictationLog = DictationLog.developmentLog()
+    private let dictationLog: DictationLog?
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var recognition: SFSpeechRecognitionTask?
     private var timer: Task<Void, Never>?
@@ -70,10 +70,15 @@ final class Capture: ObservableObject {
     private var starting = false
     private var tapInstalled = false
 
-    init(defaults: UserDefaults = .standard, inference: any SemanticInference = LocalSemanticInference()) {
+    init(
+        defaults: UserDefaults = .standard,
+        inference: any SemanticInference = LocalSemanticInference(),
+        dictationLog: DictationLog? = DictationLog.developmentLog()
+    ) {
         self.defaults = defaults
         preferMVP2 = defaults.bool(forKey: Self.mvp2Preference)
         semanticRevision = SemanticRevision(inference: inference)
+        self.dictationLog = dictationLog
     }
 
     func toggle() { if listening { stop() } else if !starting && !drainingSpeech { Task { await start() } } }
@@ -192,7 +197,6 @@ final class Capture: ObservableObject {
         let final = timeline.receive(span)
         transcript = timeline.preview
         if let final, !final.isEmpty {
-            recordSpeech(final)
             let texts = final.utf8.count > SemanticRequest.inputBytes ? RevisionEvidence.sentences(in: final) : [final]
             for text in texts.isEmpty ? [final] : texts {
                 let accepted = source(text, origin: .finalSpeech)
@@ -240,14 +244,6 @@ final class Capture: ObservableObject {
             speechIssue = "\(failure.localizedDescription) Start again to try on-device legacy recognition."
         }
         if !blocked { status = processing ? "Finishing…" : "Ready" }
-    }
-
-    private func recordSpeech(_ text: String) {
-        do {
-            try dictationLog?.append(text)
-        } catch {
-            Diagnostics.capture.error("Could not write the development dictation log")
-        }
     }
 
     private func beginSegment() {
@@ -307,7 +303,6 @@ final class Capture: ObservableObject {
         let phrase = transcript.trimmingCharacters(in: .whitespacesAndNewlines); transcript = ""
         Diagnostics.capture.info("Speech segment ended (recognised speech: \(!phrase.isEmpty), restart: \(restart))")
         if !phrase.isEmpty {
-            recordSpeech(phrase)
             enqueue([source(phrase, origin: .legacySegment)])
         }
         if usesMVP2 == true && atBacklogLimit {
@@ -364,7 +359,13 @@ final class Capture: ObservableObject {
 
     private func source(_ text: String, origin: RevisionSource.Origin) -> RevisionSource {
         defer { nextSourceID += 1 }
-        return RevisionSource(id: nextSourceID, origin: origin, text: text)
+        let source = RevisionSource(id: nextSourceID, origin: origin, text: text)
+        do {
+            try dictationLog?.appendInput(source, document: generation)
+        } catch {
+            Diagnostics.capture.error("Could not write the development dictation log")
+        }
+        return source
     }
 
     private var pendingSources: [RevisionSource] {
@@ -378,10 +379,31 @@ final class Capture: ObservableObject {
 
     private func updatePendingCount() { pendingCount = pendingSources.count }
 
+    private func logState(
+        _ outcome: DictationLog.Outcome, sourceIDs: [Int] = [], error: String? = nil,
+        document: UUID? = nil, usedMVP2: Bool? = nil
+    ) {
+        guard let dictationLog else { return }
+        let state = DictationLog.State(
+            document: document ?? generation, outcome: outcome,
+            engine: (usedMVP2 ?? usesMVP2).map { $0 ? "MVP2" : "MVP1" },
+            sourceIDs: sourceIDs, pendingSourceIDs: Set(pendingSources.map(\.id)).sorted(),
+            deferred: semantic.deferred.map(DictationLog.State.Deferred.init),
+            format: revision.presentation?.format.rawValue, items: revision.document.items.map(DictationLog.State.Item.init),
+            output: revision.output, error: error, insertionIssue: insertionIssue
+        )
+        do {
+            try dictationLog.appendState(state)
+        } catch {
+            Diagnostics.capture.error("Could not write the development dictation log")
+        }
+    }
+
     private func enqueue(_ sources: [RevisionSource]) {
         guard !sources.isEmpty, let presentation = activePresentation else { return }
         queue.append(Work(sources: sources, presentation: presentation))
         updatePendingCount()
+        if blocked { logState(.queued, sourceIDs: sources.map(\.id)) }
         startWorkerIfNeeded()
     }
 
@@ -393,6 +415,8 @@ final class Capture: ObservableObject {
             while !Task.isCancelled, self.generation == id, let work = self.queue.popFirst() {
                 self.inFlight = work
                 let previous = self.revision
+                let sourceIDs = work.sources.map(\.id)
+                var deferred = false
                 do {
                     if self.usesMVP2 == true {
                         let base = self.semantic
@@ -401,7 +425,10 @@ final class Capture: ObservableObject {
                         )
                         guard !Task.isCancelled, self.generation == id, self.semantic.stamp == base.stamp else { return }
                         self.semantic = result.session
-                        if result.session.deferred.count > base.deferred.count {
+                        deferred = result.session.deferred.contains { pending in
+                            !base.deferred.contains { $0.source == pending.source }
+                        }
+                        if deferred {
                             self.status = "Some input needs clarification. Name the item to change."
                         } else if result.session.deferred.isEmpty && !base.deferred.isEmpty {
                             self.status = self.listening ? "Listening…" : "Ready"
@@ -412,6 +439,7 @@ final class Capture: ObservableObject {
                             previous, with: work.sources[0].text, presentation: work.presentation
                         ) {
                             guard !Task.isCancelled, self.generation == id else { return }
+                            deferred = true
                             self.status = "Several items match. Name the item to change."
                         }
                         guard !Task.isCancelled, self.generation == id else { return }
@@ -419,6 +447,8 @@ final class Capture: ObservableObject {
                     }
                     self.inFlight = nil
                     self.updatePendingCount()
+                    let changed = self.revision.document != previous.document || self.revision.output != previous.output
+                    self.logState(changed ? .committed : (deferred ? .deferred : .unchanged), sourceIDs: sourceIDs)
                 } catch {
                     guard !Task.isCancelled, self.generation == id else { return }
                     self.queue.requeueFront(work)
@@ -427,6 +457,7 @@ final class Capture: ObservableObject {
                     self.updatePendingCount()
                     Diagnostics.capture.warning("Document revision failed; input retained for retry")
                     self.status = "Revision failed. \(error.localizedDescription) Retry or copy pending input."
+                    self.logState(.failed, sourceIDs: sourceIDs, error: error.localizedDescription)
                     break
                 }
             }
@@ -480,9 +511,10 @@ final class Capture: ObservableObject {
     }
 
     func retry() {
-        guard !processing, !queue.isEmpty else { return }
+        guard !processing, let next = queue.entries.first else { return }
         blocked = false
         status = listening ? "Listening…" : "Finishing…"
+        logState(.retry, sourceIDs: next.sources.map(\.id))
         startWorkerIfNeeded()
     }
     func copy() { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(output, forType: .string); status = "Copied" }
@@ -501,8 +533,11 @@ final class Capture: ObservableObject {
         }
         revision = previous
         publishOutput(previous.output)
+        logState(.undo)
     }
     func clear() {
+        let clearedDocument = generation
+        let clearedEngine = usesMVP2
         generation = UUID()
         recognitionID = UUID()
         if let analyzerCapture {
@@ -536,6 +571,7 @@ final class Capture: ObservableObject {
         typed = ""
         transcript = ""
         status = "Ready"
+        logState(.clear, document: clearedDocument, usedMVP2: clearedEngine)
     }
 }
 

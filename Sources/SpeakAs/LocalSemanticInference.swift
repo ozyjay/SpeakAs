@@ -203,7 +203,8 @@ struct LocalSemanticInference: SemanticInference {
         let prefix = zip(item.text.split(separator: " "), text.split(separator: " "))
             .prefix { $0.0.caseInsensitiveCompare($0.1) == .orderedSame }
             .map(\.0)
-        let terms = prefix.drop(while: { ["the", "a", "an"].contains($0.lowercased()) })
+        let genericLead = ["the", "a", "an", "some", "buy", "get", "order", "purchase", "pick", "up", "add", "use"]
+        let terms = prefix.drop(while: { genericLead.contains($0.lowercased()) })
         guard (2...4).contains(terms.count) else { return nil }
         let label = terms.joined(separator: " ")
         guard quote.localizedCaseInsensitiveContains(label) else { return nil }
@@ -225,12 +226,22 @@ struct SemanticRevision {
     ) async throws -> (snapshot: RevisionSnapshot, session: SemanticSession) {
         var request = try session.request(for: batch, in: previous)
         let plan: SemanticPlan
-        do {
-            plan = try await inference.propose(request)
-        } catch SemanticError.contextOverflow {
-            try Task.checkCancellation()
-            request = request.trimmed
-            plan = try await inference.propose(request)
+        let recentIDs = previous.recentEdit?.liveItemIDs(in: previous.document) ?? []
+        if request.reconsidered.isEmpty, request.fresh.count == 1, let source = request.fresh.first,
+           let change = RevisionEvidence.spokenItemCorrection(
+               source.text, items: previous.document.items, recentIDs: recentIDs
+           ) {
+            let action = SemanticAction(kind: .revise, sourceID: source.id, quote: source.text,
+                                        target: change.id, old: change.oldWords, text: change.newWords)
+            plan = SemanticPlan(stamp: request.stamp, actions: [action])
+        } else {
+            do {
+                plan = try await inference.propose(request)
+            } catch SemanticError.contextOverflow {
+                try Task.checkCancellation()
+                request = request.trimmed
+                plan = try await inference.propose(request)
+            }
         }
         try Task.checkCancellation()
         var draft = session
